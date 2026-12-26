@@ -34,7 +34,13 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
 - Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
 - Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
 
-## scripts/ebike_v11.lisp (latest, not yet ridden)
+## scripts/ebike_v12.lisp (latest, not yet ridden)
+- A dry ride on v11 showed the old slip method letting go with no slide: the wheel did not speed up afterwards.
+  v12 checks the slower speed reading 0.12 s after each release. No real drop: the brake comes back in 0.2 s, unless
+  another release follows within 0.7 s. The cause of the false readings is not known yet.
+- (hall-report) also lists the last 12 slips: km/h before, lowest slow km/h, lowest fast km/h, brake A, 1 = real.
+
+## scripts/ebike_v11.lisp (ridden 27 Dec)
 - As v10, with battery current set in the script: drive-batt-a 20 (throttle) and brake-batt-a 30 (most the brake may charge
   the battery with). The motor limits stay 75 A drive and 90 A brake.
 - At 50 V the 30 A charge limit holds the brake below 90 A above roughly 40 km/h.
