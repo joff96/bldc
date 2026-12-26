@@ -1,4 +1,4 @@
-; ebike_v8.lisp - throttle, coasting, braking to a stop, odometer save
+; ebike_v9.lisp - throttle, coasting, braking to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -40,6 +40,12 @@
 ; slip-max-s at most. It returns at a share of the force that slipped, then
 ; builds back to full by itself. It never waits for the lever.
 (def abs-on t)           ; nil turns slip release off, for comparing
+; Corrected Hall speed, needs the ebike firmware. Leave nil for the first
+; rides: the brake then works like v8, and each stop prints a check.
+(def use-hall nil)
+(def hall-share 0.12)    ; Like slip-share and slip-erpm, for the corrected speed
+(def hall-erpm 150.0)
+(def hall-scatter 3.0)   ; Degrees. Magnets less even than this: stay with v8
 (def slip-max-s 0.3)     ; Longest cut for one slip
 (def slip-share 0.15)    ; Wheel this much slower than the bike = sliding
 (def slip-erpm 250.0)    ; Plus this margin. Raise both if it cuts on dry road
@@ -73,11 +79,22 @@
 (def brake-a 0.0)        ; Brake current, positive opposes forward motion
 (def v-ref 0.0)          ; Estimated bike speed, ignoring wheel slip
 (def slipping nil)
+(def has-hall (eq (first (trap (get-rpm-hall))) 'exit-ok)) ; nil on stock firmware
+(def hall-fit nil)       ; Steps learned and even enough, checked at each brake pull
+(def hall-on nil)        ; Corrected speed in use right now
+(def h-ref 0.0)          ; Check: bike speed as the corrected speed sees it
+(def h-low nil)
+(def h-alarms 0)         ; Check: slips it would have seen while not braking
+(def h-brake 0)          ; Check: same while braking
+(def h-time 0.0)         ; Check: seconds measured while not braking
+(def h-shown 0.0)
+(def wheel-v 0.0)        ; Fast wheel speed, signed
 ; Wheel speed averaged over one full Hall cycle. The Hall sensors are not
 ; spaced evenly, so the fast reading ripples and looks like slip without this.
 (def hist (bufcreate 256)) ; Last 64 readings
 (def hist-i 0)
-(def cyc-v 0.0)
+(def cyc-avg 0.0)
+(def cyc-v 0.0)          ; Wheel speed used to spot slip
 (def spin 0.0)           ; Smoothed wheel acceleration, ERPM per second
 (def ra-last 0.0)
 (def grip 1.0)           ; Brake limit after a slip, climbs back to 1
@@ -144,6 +161,8 @@
 
 (defun start-braking () {
         (setq braking t)
+        (setq hall-fit (and has-hall (get-rpm-hall)
+                (< (ix (get-hall-steps) 6) hall-scatter)))
         (setq drive-a 0.0)
         (setq env 0.0)
         (setq v-est rpm-s)
@@ -151,7 +170,7 @@
         (setq brake-a 0.0)
         (setq slipping nil)
         (setq spin 0.0)
-        (setq ra-last (abs (get-rpm-fast)))
+        (setq ra-last (abs wheel-v))
         (setq v-ref cyc-v)
 })
 
@@ -180,14 +199,50 @@
         (setq hist-i (mod (+ hist-i 1) 64))
         (bufset-f32 hist (* hist-i 4) (abs (get-rpm-fast)))
         ; One Hall cycle lasts 60 / ERPM seconds
-        (var n (clamp (/ 60.0 (* dt (if (> cyc-v 300.0) cyc-v 300.0))) 1.0 40.0))
+        (var n (clamp (/ 60.0 (* dt (if (> cyc-avg 300.0) cyc-avg 300.0))) 1.0 40.0))
         (var whole (to-i n))
         (var sum 0.0)
         (looprange i 0 whole
             (setq sum (+ sum (bufget-f32 hist (* 4 (mod (+ (- hist-i i) 64) 64))))))
         (setq sum (+ sum (* (- n whole)
                     (bufget-f32 hist (* 4 (mod (+ (- hist-i whole) 64) 64))))))
-        (setq cyc-v (/ sum n))
+        (setq cyc-avg (/ sum n))
+        (setq cyc-v cyc-avg)
+})
+
+; Reads the corrected speed. It is nil until the firmware has learned the Hall
+; steps, about 11 m of steady riding after each start. Until then v8 is used.
+(defun hall-speed (dt) {
+        (var h (if has-hall (get-rpm-hall) nil))
+        (setq hall-on (and use-hall hall-fit h))
+        (if h (hall-check (abs h) dt))
+        (if hall-on (setq cyc-v (abs h)))
+        (if hall-on h (get-rpm-fast))
+})
+
+; Counts how often the corrected speed looks like a slip. While not braking
+; the count should stay at zero on a smooth road.
+(defun hall-check (v dt) {
+        (setq h-ref (- h-ref (* max-decel dt)))
+        (if (< h-ref v) (setq h-ref v))
+        (var low (and (> h-ref 700.0)
+                (< v (- (* (- 1.0 hall-share) h-ref) hall-erpm))))
+        (if (and low (not h-low)) {
+                (if braking
+                    (setq h-brake (+ h-brake 1))
+                    (setq h-alarms (+ h-alarms 1)))
+        })
+        (if low (setq h-ref v))
+        (setq h-low low)
+        (if (and (not braking) (> v 700.0)) (setq h-time (+ h-time dt)))
+})
+
+; Totals since power-on, printed at each stop
+(defun hall-report () {
+        (setq h-shown h-time)
+        (print (list "hall check: false" h-alarms "in s" h-time
+                "braking" h-brake "v8 slips" slips))
+        (print (list "hall steps" (get-hall-steps)))
 })
 
 (defun check-slip (r slow dt) {
@@ -212,7 +267,8 @@
                     (setq v-est r)
             })
             (if (or (and abs-on (> v-ref 700.0)
-                         (< cyc-v (- (* (- 1.0 slip-share) v-ref) slip-erpm)))
+                         (< cyc-v (- (* (- 1.0 (if hall-on hall-share slip-share)) v-ref)
+                             (if hall-on hall-erpm slip-erpm))))
                     ; Brake is spinning the wheel the wrong way
                     (and (> ra 400.0) (< (* r brake-a) 0.0)
                          (> (abs slow) 250.0) (< (* slow brake-a) 0.0)))
@@ -222,7 +278,7 @@
 (defun brake-step (net dt) {
         (if (not braking) (start-braking))
         (var r (get-rpm))
-        (check-slip (get-rpm-fast) r dt) ; The normal reading lags by 60 ms
+        (check-slip wheel-v r dt) ; The normal reading lags by 60 ms
         (if (not slipping) (estimate dt))
         (setq env (+ env (/ dt brake-ramp-s)))
         (if (> env (- net)) (setq env (- net)))
@@ -262,6 +318,9 @@
                 (setq still-dist dist)
         })
 
+        (if (and (> (- h-time h-shown) 2.0) (> (secs-since still-since) 1.0))
+            (hall-report))
+
         (if (and (>= (- dist saved-dist) save-dist-m)
                  (>= (secs-since still-since) save-wait-s)) {
                 (if (store-backup) {
@@ -277,7 +336,7 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "ebike_v8 running")
+(print "ebike_v9 running")
 
 (loopwhile t {
         (var thr (get-adc-decoded 0))
@@ -289,6 +348,7 @@
         (setq vin-f (+ vin-f (* 0.0025 (- (get-vin) vin-f))))
         (setq loop-dt (+ loop-dt (* 0.05 (- dt loop-dt))))
         (hall-average loop-dt)
+        (setq wheel-v (hall-speed dt))
         (var net (net-lever thr brk))
         (if (< net 0.0)
             (brake-step net dt)

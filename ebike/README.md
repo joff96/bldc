@@ -10,8 +10,8 @@ Read this first. It is written so a new person or AI agent can pick the work up.
 - VESC settings changed: speed source Corrected, Hall extra samples 3, max duty 0.95, sensorless start/end 3500/4500 ERPM.
   Later settings may differ: read them from the VESC.
 
-## Current script: scripts/ebike_v8.lisp
-Not yet ridden at the time of writing. v7 has been ridden in the wet and is the fallback.
+## Last script for stock firmware: scripts/ebike_v8.lisp
+Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the fallback.
 
 ## Lessons
 - v3 lost all braking after a skid until the lever was released. Every brake cut must end by itself.
@@ -20,19 +20,30 @@ Not yet ridden at the time of writing. v7 has been ridden in the wet and is the 
 - Firmware assumes 60 degrees per Hall step when working out speed (foc_correct_hall in motor/foc_math.c).
 - store-backup stops the motor, so only save when still.
 
-## Next: firmware patch (not started)
-- Add a corrected Hall step speed as a NEW value readable from Lisp. Do not change motor control.
-- Learn the size of the six steps while riding steadily. Report "not ready" until learned, and fall back to the v8 method.
-- Log old and new speed side by side on a ride before the ABS uses it.
-- Reason: ABS. Expected ride smoothness gain is too small to feel (0.5-2% torque).
-- Later hardware: front wheel speed sensor first, then IMU.
+## Firmware patch (written, not yet flashed or ridden)
+- motor/hall_speed.c measures speed from Hall steps using the learned size of each step.
+  It is measurement only. Nothing in the motor control reads it.
+- Lisp: (get-rpm-hall) is nil until learned (about 11 m of steady riding after each boot). (get-hall-steps) shows
+  the six sizes, scatter, samples and missed steps.
+- Tests: make -C tests/hall_speed run
+- Configuration layout is the same as stock 7.00.
+
+## scripts/ebike_v9.lisp
+- Same as v8 until use-hall is set to t. Also runs on stock 7.00, where it stays the same as v8.
+- With use-hall nil it counts false slips and prints totals at each stop. Want: false = 0 on smooth road.
+- Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
+- Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
+
+## Plan
+1. Confirm hardware name, flash, check with the wheel up. 2. Ride with use-hall nil and read the check.
+3. If clean, set use-hall t on a dry road, then wet. Later: front wheel speed sensor, then IMU.
 
 ## Open question
 Steady-pitch buzz around 30-40 km/h. Not the battery limiter. Suspect current sensor zero error.
 Test: warm, parked capture without a power cycle. Each phase should average about 0 A.
 
 ## Building
-- Source: github.com/vedderb/bldc, branch release_7_00, commit 7d0d5bd.
+- Source: this branch. Based on vedderb/bldc release_7_00, commit 7d0d5bd.
 - Compiler: gcc-arm-none-eabi-7-2018-q2-update. Command: make 75_100_V2 ARM_SDK_PREFIX=arm-none-eabi-
-- Simulator: simulator/build.sh, then simulator/run.sh. Test scripts still contain the original /tmp paths; edit those first.
+- Simulator: simulator/build.sh, then simulator/run.sh. run.sh and the test scripts still contain the original /tmp and /home paths; edit those first.
 - Ride logs are not included because they contain GPS positions.
