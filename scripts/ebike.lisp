@@ -1,17 +1,32 @@
-; brake_odo_v4.lisp - blended levers, brake to a stop and hold, odometer save
+; ebike_v5.lisp - throttle, coasting, braking to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
-; The levers sum like the stock ADC app (throttle minus brake). The stock
-; app does all the driving. This script only takes over while the sum is
-; a net brake.
+; The levers sum (throttle minus brake). While this script runs it does the
+; driving and the braking. If it stops, the ADC app takes over in 0.2 s.
 
 ; ---------------- Settings ----------------
 
+; Throttle. Full twist always asks for everything the battery limit allows
+; at the present speed, so no part of the twist is dead.
+(def drive-dead 0.05)    ; Twist ignored at the start
+(def drive-soft 0.3)     ; 0 = linear, higher = gentler first part of the twist
+(def batt-share 0.94)    ; Aim just under the battery limit, so it stays quiet
+(def drive-ramp-s 0.3)   ; Seconds from nothing to full current
+(def drive-fall-s 0.1)   ; Seconds from full current to nothing
+(def thr-min-v 0.4)      ; Throttle voltage outside these = no drive
+(def thr-max-v 3.0)
+
+; Coasting. A small current hides most of the magnetic drag. Keep it below
+; the motor current you measure with the wheel spinning freely.
+(def coast-on t)
+(def coast-a 0.6)        ; Amps at low speed
+(def coast-a-k 0.15)     ; Extra amps per 1000 ERPM (1000 is 5.6 km/h)
+
+; Brake
 (def brake-scale 1.0)    ; Share of your configured brake current at full lever
-(def deadband 0.15)      ; Same as the deadband (hyst) in your ADC app
+(def brake-dead 0.15)    ; Lever ignored at the start
 (def brake-ramp-s 0.25)  ; Seconds from no brake to full brake
-(def drive-ramp-s 0.3)   ; Same as the positive ramp time in your ADC app
 
 ; Above low-erpm a pulled lever always gives full brake for that lever
 ; position. Below it, current = hill load + stop-gain * speed.
@@ -35,9 +50,14 @@
 ; ---------------- State ----------------
 
 (def loop-s 0.01)
-(def mode 0)             ; 0 stock app, 1 braking, 2 back to drive
+(def braking nil)
 (def env 0.0)            ; Net brake after the ramp
-(def drv 0.0)            ; Drive ramp for the hand-back
+(def drive-a 0.0)        ; Drive current
+(def rpm-f 0.0)          ; Speed for the battery sum
+(def vin-f (get-vin))    ; Battery voltage, very slow so sag cannot hunt
+(def armed nil)          ; Throttle must be seen released once first
+(def motor-r (* 0.001 (conf-get 'foc-motor-r)))          ; Stored in mOhm
+(def motor-flux (* 0.001 (conf-get 'foc-motor-flux-linkage))) ; In mWb
 (def rpm-s 0.0)          ; Lightly smoothed speed
 (def v-est 0.0)          ; Estimated speed, smooth even at a crawl
 (def load-a 0.0)         ; Estimated hill load, in motor amps
@@ -54,18 +74,59 @@
 (defun clamp (x lo hi)
     (if (< x lo) lo (if (> x hi) hi x)))
 
-; Throttle minus brake, with the stock app's deadband
+; Throttle minus brake, each side with its own dead start
 (defun net-lever (thr brk) {
         (var p (- thr brk))
-        (if (< (abs p) deadband)
-            0.0
-            (if (> p 0.0)
-                (/ (- p deadband) (- 1.0 deadband))
-                (/ (+ p deadband) (- 1.0 deadband))))
+        (if (> p drive-dead)
+            (/ (- p drive-dead) (- 1.0 drive-dead))
+            (if (< p (- brake-dead))
+                (/ (+ p brake-dead) (- 1.0 brake-dead))
+                0.0))
 })
 
+; ---------------- Drive ----------------
+
+; Motor current that draws the target battery current at this speed
+(defun available-a () {
+        (var bemf (* motor-flux rpm-f 0.10472))
+        (var p (/ (* vin-f batt-share (conf-get 'l-in-current-max)) 1.5))
+        (var i (/ (- (sqrt (+ (* bemf bemf) (* 4.0 motor-r p))) bemf)
+                (* 2.0 motor-r)))
+        (clamp i 0.0 (conf-get 'l-current-max))
+})
+
+; Fades in from 4 to 8 km/h, forwards only, off if the brake is touched
+(defun coast-current (brk)
+    (if (and coast-on (> rpm-s 700.0) (< brk 0.05))
+        (* (clamp (/ (- rpm-s 700.0) 700.0) 0.0 1.0)
+            (+ coast-a (* coast-a-k (/ rpm-s 1000.0))))
+        0.0))
+
+(defun drive-step (net thr brk dt) {
+        (var top (conf-get 'l-current-max))
+        (var volts (get-adc 0))
+        (var ok (and (> volts thr-min-v) (< volts thr-max-v)))
+        (if (and ok (< thr drive-dead)) (setq armed t))
+        (var want 0.0)
+        (if (and ok armed (> net 0.0))
+            (setq want (* (available-a)
+                    (+ (* net (- 1.0 drive-soft)) (* drive-soft net net)))))
+        (var idle (coast-current brk))
+        (if (< want idle) (setq want idle))
+        (var up (+ drive-a (* top (/ dt drive-ramp-s))))
+        (var down (- drive-a (* top (/ dt drive-fall-s))))
+        (setq drive-a (clamp want down up))
+        (app-disable-output 200)
+        (if (> drive-a 0.0)
+            (set-current drive-a 0.1)
+            (set-current 0.0))
+})
+
+; ---------------- Brake ----------------
+
 (defun start-braking () {
-        (setq mode 1)
+        (setq braking t)
+        (setq drive-a 0.0)
         (setq env 0.0)
         (setq v-est rpm-s)
         (setq load-a 0.0)
@@ -114,56 +175,30 @@
 })
 
 (defun brake-step (net dt) {
-        (if (and (= mode 0) (< net 0.0)) (start-braking))
-
-        ; Sum is back to zero or drive
-        (if (and (= mode 1) (>= net 0.0)) {
-                (setq mode 2)
-                (setq drv 0.0)
-        })
-
-        (if (= mode 1) {
-                (var r (get-rpm))
-                (check-slip r dt)
-                (if (not slipping) (estimate dt))
-                (setq env (+ env (/ dt brake-ramp-s)))
-                (if (> env (- net)) (setq env (- net)))
-                (var lim (* env brake-scale (abs (conf-get 'l-current-min))))
-                (if slipping
-                    (setq brake-a 0.0)
-                    (if (> (abs r) low-erpm)
-                        {
-                            (setq brake-a (if (> r 0.0) lim (- lim)))
-                            (setq load-a 0.0)
-                            (setq v-est r)
-                        }
-                        {
-                            (var want (clamp (+ load-a (* stop-gain v-est))
-                                (- lim) lim))
-                            (setq brake-a (clamp (+ brake-a
-                                (* (clamp (/ dt smooth-s) 0.0 1.0) (- want brake-a)))
-                                (- lim) lim))
-                        }))
-                (app-disable-output 200)
-                (set-current (- brake-a) 0.1)
-        })
-
-        ; Ramp up to the lever sum, then give control back to the stock app
-        (if (= mode 2)
-            (if (< net 0.0)
-                (start-braking)
+        (if (not braking) (start-braking))
+        (var r (get-rpm))
+        (check-slip r dt)
+        (if (not slipping) (estimate dt))
+        (setq env (+ env (/ dt brake-ramp-s)))
+        (if (> env (- net)) (setq env (- net)))
+        (var lim (* env brake-scale (abs (conf-get 'l-current-min))))
+        (if slipping
+            (setq brake-a 0.0)
+            (if (> (abs r) low-erpm)
                 {
-                    (setq drv (+ drv (/ dt drive-ramp-s)))
-                    (if (>= drv net)
-                        {
-                            (setq mode 0)
-                            (app-disable-output 0)
-                        }
-                        {
-                            (app-disable-output 200)
-                            (set-current-rel drv 0.1)
-                        })
+                    (setq brake-a (if (> r 0.0) lim (- lim)))
+                    (setq load-a 0.0)
+                    (setq v-est r)
+                }
+                {
+                    (var want (clamp (+ load-a (* stop-gain v-est))
+                        (- lim) lim))
+                    (setq brake-a (clamp (+ brake-a
+                        (* (clamp (/ dt smooth-s) 0.0 1.0) (- want brake-a)))
+                        (- lim) lim))
                 }))
+        (app-disable-output 200)
+        (set-current (- brake-a) 0.1)
 })
 
 ; ---------------- Odometer ----------------
@@ -173,7 +208,7 @@
         (if (< dist saved-dist) (setq saved-dist 0.0)) ; Trip was reset
 
         ; Any movement, throttle or brake restarts the wait
-        (if (or (> mode 0)
+        (if (or braking
                 (> brk 0.05)
                 (> thr 0.05)
                 (> (abs rpm-s) still-erpm)
@@ -197,7 +232,7 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "brake_odo_v4 running")
+(print "ebike_v5 running")
 
 (loopwhile t {
         (var thr (get-adc-decoded 0))
@@ -205,7 +240,15 @@
         (setq rpm-s (+ rpm-s (* 0.2 (- (get-rpm) rpm-s))))
         (var dt (clamp (secs-since t-last) 0.002 0.05))
         (setq t-last (systime))
-        (brake-step (net-lever thr brk) dt)
+        (setq rpm-f (+ rpm-f (* 0.2 (- (abs rpm-s) rpm-f))))
+        (setq vin-f (+ vin-f (* 0.005 (- (get-vin) vin-f))))
+        (var net (net-lever thr brk))
+        (if (< net 0.0)
+            (brake-step net dt)
+            {
+                (setq braking nil)
+                (drive-step net thr brk dt)
+        })
         (odo-step thr brk)
         (sleep loop-s)
 })
