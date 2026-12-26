@@ -2253,6 +2253,33 @@ static lbm_value ext_get_rpm_faster(lbm_value *args, lbm_uint argn) {
 	return lbm_enc_float(mcpwm_foc_get_rpm_faster());
 }
 
+// Corrected Hall speed with the same sign as get-rpm, or nil until the step sizes are learned
+static lbm_value ext_get_rpm_hall(lbm_value *args, lbm_uint argn) {
+	(void)args; (void)argn;
+	float erpm;
+	if (!mcpwm_foc_get_rpm_hall(&erpm)) {
+		return ENC_SYM_NIL;
+	}
+	return lbm_enc_float(mc_interface_get_configuration()->m_invert_direction ? -erpm : erpm);
+}
+
+// (w0 w1 w2 w3 w4 w5 scatter samples skips)
+static lbm_value ext_get_hall_steps(lbm_value *args, lbm_uint argn) {
+	(void)args; (void)argn;
+	float width[6], scatter;
+	int samples, skips;
+	mcpwm_foc_get_hall_steps(width, &scatter, &samples, &skips);
+
+	lbm_value res = ENC_SYM_NIL;
+	res = lbm_cons(lbm_enc_i(skips), res);
+	res = lbm_cons(lbm_enc_i(samples), res);
+	res = lbm_cons(lbm_enc_float(scatter), res);
+	for (int i = 5;i >= 0;i--) {
+		res = lbm_cons(lbm_enc_float(width[i]), res);
+	}
+	return res;
+}
+
 static lbm_value ext_get_pos(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
 	return lbm_enc_float(mc_interface_get_pid_pos_now());
@@ -6589,6 +6616,8 @@ void lispif_load_vesc_extensions(bool main_found) {
 		lbm_add_extension("get-rpm", ext_get_rpm);
 		lbm_add_extension("get-rpm-fast", ext_get_rpm_fast);
 		lbm_add_extension("get-rpm-faster", ext_get_rpm_faster);
+		lbm_add_extension("get-rpm-hall", ext_get_rpm_hall);
+		lbm_add_extension("get-hall-steps", ext_get_hall_steps);
 		lbm_add_extension("get-rpm-set", ext_get_rpm_set);
 		lbm_add_extension("get-pos", ext_get_pos);
 		lbm_add_extension("get-temp-fet", ext_get_temp_fet);

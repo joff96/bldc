@@ -41,11 +41,13 @@
 #include <stdio.h>
 #include "virtual_motor.h"
 #include "foc_math.h"
+#include "hall_speed.h"
 
 // Private variables
 static volatile bool m_dccal_done = false;
 static volatile bool m_init_done = false;
 static volatile motor_all_state_t m_motor_1;
+static hall_speed_state m_hall_speed; // Motor 1 only. Measures, never used for motor control.
 #ifdef HW_HAS_DUAL_MOTORS
 static volatile motor_all_state_t m_motor_2;
 #endif
@@ -363,6 +365,7 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	m_init_done = false;
 
 	memset((void*)&m_motor_1, 0, sizeof(motor_all_state_t));
+	hall_speed_reset(&m_hall_speed);
 	m_isr_motor = 0;
 
 	m_motor_1.m_conf = conf_m1;
@@ -1171,6 +1174,47 @@ float mcpwm_foc_get_rpm_fast(void) {
  */
 float mcpwm_foc_get_rpm_faster(void) {
 	return RADPS2RPM_f(get_motor_now()->m_speed_est_faster);
+}
+
+/**
+ * Get the speed from the Hall sensor steps, corrected for their real sizes.
+ *
+ * @param erpm
+ * The speed, valid also when this returns false.
+ *
+ * @return
+ * True when the step sizes have been learned and Hall sensors are in use.
+ */
+bool mcpwm_foc_get_rpm_hall(float *erpm) {
+	*erpm = RADPS2RPM_f(m_hall_speed.speed);
+	return m_hall_speed.ready && m_motor_1.m_conf->foc_sensor_mode == FOC_SENSOR_MODE_HALL;
+}
+
+/**
+ * Get what has been learned about the Hall sensor steps.
+ *
+ * @param width_deg
+ * Array of six step sizes in electrical degrees.
+ *
+ * @param scatter_deg
+ * How much single steps differ from the learned size on average.
+ *
+ * @param samples
+ * Samples in the least measured step.
+ *
+ * @param skips
+ * Number of missed steps since boot.
+ */
+void mcpwm_foc_get_hall_steps(float *width_deg, float *scatter_deg, int *samples, int *skips) {
+	*samples = m_hall_speed.learned[0];
+	for (int i = 0;i < 6;i++) {
+		width_deg[i] = RAD2DEG_f(m_hall_speed.width[i]);
+		if (m_hall_speed.learned[i] < *samples) {
+			*samples = m_hall_speed.learned[i];
+		}
+	}
+	*scatter_deg = RAD2DEG_f(m_hall_speed.scatter);
+	*skips = (int)m_hall_speed.skips;
 }
 
 /**
@@ -2857,6 +2901,17 @@ void mcpwm_foc_tim_sample_int_handler(void) {
 	}
 }
 
+// Reads the Hall sensors once and also updates the corrected Hall speed from the same reading.
+static int read_hall_and_speed(motor_all_state_t *motor_now, mc_configuration *conf_now, float dt) {
+	int hall = utils_read_hall(motor_now != &m_motor_1, conf_now->m_hall_extra_samples);
+
+	if (motor_now == &m_motor_1) {
+		hall_speed_update(&m_hall_speed, hall, conf_now->foc_hall_table, dt);
+	}
+
+	return hall;
+}
+
 void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	(void)p;
 	(void)flags;
@@ -3512,7 +3567,7 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 				break;
 			case FOC_SENSOR_MODE_HALL:
 				state_now->phase = foc_correct_hall(motor_now->m_phase_now_observer, dt, motor_now,
-						utils_read_hall(motor_now != &m_motor_1, conf_now->m_hall_extra_samples));
+						read_hall_and_speed(motor_now, conf_now, dt));
 
 				if (!motor_now->m_phase_override && motor_now->m_control_mode != CONTROL_MODE_OPENLOOP_PHASE) {
 					id_set_tmp = 0.0;
@@ -3717,7 +3772,7 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 				break;
 			case FOC_SENSOR_MODE_HALL:
 				state_now->phase = foc_correct_hall(motor_now->m_phase_now_observer, dt, motor_now,
-						utils_read_hall(motor_now != &m_motor_1, conf_now->m_hall_extra_samples));
+						read_hall_and_speed(motor_now, conf_now, dt));
 				break;
 			case FOC_SENSOR_MODE_SENSORLESS:
 				state_now->phase = motor_now->m_phase_now_observer;

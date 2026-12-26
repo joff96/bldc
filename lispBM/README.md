@@ -1695,6 +1695,34 @@ Same as get-rpm-fast, but with even less filtering. This give the RPM-estimation
 
 ---
 
+#### get-rpm-hall
+
+| Platforms | Firmware |
+|---|---|
+| ESC | ebike fork |
+
+```clj
+(get-rpm-hall)
+```
+
+ERPM from the Hall sensor steps, using the learned size of each step instead of 60 degrees. Only for measuring, the motor control does not use it. Returns nil until the step sizes have been learned, which takes about 5 wheel turns of steady riding on a 23 pole pair motor. It is learned again after every boot.
+
+---
+
+#### get-hall-steps
+
+| Platforms | Firmware |
+|---|---|
+| ESC | ebike fork |
+
+```clj
+(get-hall-steps)
+```
+
+Returns a list with the six step sizes in electrical degrees, the average scatter in degrees, the number of samples in the least measured step and the number of missed steps since boot.
+
+---
+
 #### get-rpm-set
 
 | Platforms | Firmware |
