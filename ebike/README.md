@@ -2,7 +2,7 @@
 Read this first. It is written so a new person or AI agent can pick the work up.
 
 ## Hardware
-- Flipsky 75100 VESC, firmware 7.00. Exact hardware name (75_100 or 75_100_V2): NOT CONFIRMED. Confirm before flashing.
+- Flipsky 75100 VESC, firmware 7.00. Hardware 75_100_V2 with the default current shunt value, see firmware/README.md.
 - Direct-drive rear hub, 23 pole pairs, Hall sensors, 0.687 m wheel (1 km/h = 177.5 ERPM), 14s battery.
 - Twist throttle on ADC1. Hydraulic pressure sensor on the brake lever on ADC2. Rear brake is the motor only. Front is a disc.
 - Motor R 0.0706 ohm, L 137 uH, flux 0.02566 Wb. No motor temperature sensor.
