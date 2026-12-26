@@ -1,4 +1,4 @@
-; ebike_v5.lisp - throttle, coasting, braking to a stop, odometer save
+; ebike_v6.lisp - throttle, coasting, braking to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -11,7 +11,7 @@
 ; at the present speed, so no part of the twist is dead.
 (def drive-dead 0.05)    ; Twist ignored at the start
 (def drive-soft 0.3)     ; 0 = linear, higher = gentler first part of the twist
-(def batt-share 0.94)    ; Aim just under the battery limit, so it stays quiet
+(def batt-share 0.84)    ; Aim just under the battery limit, so it stays quiet
 (def drive-ramp-s 0.3)   ; Seconds from nothing to full current
 (def drive-fall-s 0.1)   ; Seconds from full current to nothing
 (def thr-min-v 0.4)      ; Throttle voltage outside these = no drive
@@ -36,11 +36,16 @@
 (def smooth-s 0.05)      ; Smooths the brake current below low-erpm
 (def erpm-per-as 14.0)   ; ERPM per second lost per amp, for bike and rider
 
-; Rear wheel slip. Brake is let go only while the wheel is sliding, never
-; for longer than slip-max-s, then comes back by itself.
+; Rear wheel slip. The brake lets go while the wheel is sliding, for
+; slip-max-s at most. It returns at a share of the force that slipped, then
+; builds back to full by itself. It never waits for the lever.
 (def slip-max-s 0.3)     ; Longest cut for one slip
-(def regrip-share 0.5)   ; Brake returns at this share, then ramps up
+(def slip-share 0.12)    ; Wheel this much slower than the bike = sliding
+(def regrip-share 0.8)   ; Come back at this share of the force that slipped
+(def grip-min 0.35)      ; Never limit the brake below this share of full
+(def grip-build-s 1.0)   ; Seconds to build from nothing to full again
 (def max-decel 5000.0)   ; ERPM per second. A bike cannot slow faster
+(def slide-decel 1500.0) ; Same, used while the wheel is sliding
 
 (def save-dist-m 100.0)  ; Save if at least this far since the last save
 (def save-wait-s 3.0)    ; Must be still for this long first
@@ -49,7 +54,7 @@
 
 ; ---------------- State ----------------
 
-(def loop-s 0.01)
+(def loop-s 0.005)
 (def braking nil)
 (def env 0.0)            ; Net brake after the ramp
 (def drive-a 0.0)        ; Drive current
@@ -64,6 +69,9 @@
 (def brake-a 0.0)        ; Brake current, positive opposes forward motion
 (def v-ref 0.0)          ; Estimated bike speed, ignoring wheel slip
 (def slipping nil)
+(def spin 0.0)           ; Smoothed wheel acceleration, ERPM per second
+(def ra-last 0.0)
+(def grip 1.0)           ; Brake limit after a slip, climbs back to 1
 (def t-slip (systime))
 (def slips 0)            ; Count, for the log
 (def t-last (systime))
@@ -132,6 +140,9 @@
         (setq load-a 0.0)
         (setq brake-a 0.0)
         (setq slipping nil)
+        (setq grip 1.0)
+        (setq spin 0.0)
+        (setq ra-last (abs (get-rpm-fast)))
         (setq v-ref (abs rpm-s))
 })
 
@@ -148,40 +159,50 @@
 })
 
 (defun start-slip () {
+        (setq grip (* regrip-share (if (< env grip) env grip)))
+        (if (< grip grip-min) (setq grip grip-min))
         (setq slipping t)
         (setq slips (+ slips 1))
         (setq t-slip (systime))
 })
 
 ; Spots a sliding wheel and always ends the cut by itself
-(defun check-slip (r dt) {
+(defun check-slip (r slow dt) {
         (var ra (abs r))
-        (setq v-ref (- v-ref (* max-decel dt)))
+        (setq spin (+ spin (* 0.5 (- (/ (- ra ra-last) dt) spin))))
+        (setq ra-last ra)
+        (setq v-ref (- v-ref (* (if slipping slide-decel max-decel) dt)))
         (if (< v-ref ra) (setq v-ref ra))
+
+        (if (not slipping) (setq grip (+ grip (/ dt grip-build-s))))
+        (if (> grip 1.0) (setq grip 1.0))
 
         (if slipping
             (if (or (> (secs-since t-slip) slip-max-s)
-                    (and (> v-ref 400.0) (> ra (* 0.8 v-ref)))) {
+                    ; Rolling again: it has stopped speeding up
+                    (and (> (secs-since t-slip) 0.03)
+                         (> ra (* 0.5 v-ref))
+                         (< spin 9000.0))) {
                     (setq slipping nil)
                     (setq v-ref ra)
                     (setq v-est r)
-                    (setq env (* env regrip-share))
             })
             (if (or (and (> v-ref 700.0)
-                         (< ra (- (* 0.85 v-ref) 300.0)))
+                         (< ra (- (* (- 1.0 slip-share) v-ref) 150.0)))
                     ; Brake is spinning the wheel the wrong way
-                    (and (> ra 400.0) (< (* r brake-a) 0.0)))
+                    (and (> ra 400.0) (< (* r brake-a) 0.0)
+                         (> (abs slow) 250.0) (< (* slow brake-a) 0.0)))
                 (start-slip)))
 })
 
 (defun brake-step (net dt) {
         (if (not braking) (start-braking))
         (var r (get-rpm))
-        (check-slip r dt)
+        (check-slip (get-rpm-fast) r dt) ; The normal reading lags by 60 ms
         (if (not slipping) (estimate dt))
         (setq env (+ env (/ dt brake-ramp-s)))
         (if (> env (- net)) (setq env (- net)))
-        (var lim (* env brake-scale (abs (conf-get 'l-current-min))))
+        (var lim (* (if (< env grip) env grip) brake-scale (abs (conf-get 'l-current-min))))
         (if slipping
             (setq brake-a 0.0)
             (if (> (abs r) low-erpm)
@@ -232,16 +253,16 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "ebike_v5 running")
+(print "ebike_v6 running")
 
 (loopwhile t {
         (var thr (get-adc-decoded 0))
         (var brk (get-adc-decoded 1))
-        (setq rpm-s (+ rpm-s (* 0.2 (- (get-rpm) rpm-s))))
+        (setq rpm-s (+ rpm-s (* 0.1 (- (get-rpm) rpm-s))))
         (var dt (clamp (secs-since t-last) 0.002 0.05))
         (setq t-last (systime))
-        (setq rpm-f (+ rpm-f (* 0.2 (- (abs rpm-s) rpm-f))))
-        (setq vin-f (+ vin-f (* 0.005 (- (get-vin) vin-f))))
+        (setq rpm-f (+ rpm-f (* 0.1 (- (abs rpm-s) rpm-f))))
+        (setq vin-f (+ vin-f (* 0.0025 (- (get-vin) vin-f))))
         (var net (net-lever thr brk))
         (if (< net 0.0)
             (brake-step net dt)
