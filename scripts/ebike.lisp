@@ -1,22 +1,25 @@
-; brake_odo.lisp - smooth brake to zero + odometer save
+; brake_odo_v2.lisp - blended levers, brake to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
+;
+; The levers sum like the stock ADC app (throttle minus brake). The stock
+; app does all the driving. This script only takes over while the sum is
+; a net brake.
 
 ; ---------------- Settings ----------------
 
-; Share of your configured motor brake current used at full lever.
-; Start at 0.3. Go to 1.0 only after stand and slow-ride tests.
-(def brake-scale 0.3)
-
-; Below this ERPM brake current fades in proportion to speed.
-; Higher = smoother, softer final stop. Raise it if it judders or rocks back.
-; Too low will judder, as Hall sensors are coarse at a crawl.
-(def fade-erpm 500.0)
-
+(def brake-scale 1.0)    ; Share of your configured brake current at full lever
+(def deadband 0.15)      ; Same as the deadband (hyst) in your ADC app
 (def brake-ramp-s 0.25)  ; Seconds from no brake to full brake
-(def lever-on 0.05)      ; Brake starts above this (0 to 1)
-(def lever-off 0.03)     ; Brake ends below this
-(def throttle-off 0.05)  ; Throttle counts as released below this
+(def drive-ramp-s 0.3)   ; Same as the positive ramp time in your ADC app
+
+; Brake force is full down to ease-erpm, then eases to end-share of the
+; lever at stop-erpm, then ramps out and stays out. 178 ERPM is 1 km/h.
+(def ease-erpm 450.0)
+(def stop-erpm 100.0)    ; Lower = brakes later, more risk of rocking back
+(def end-share 0.5)      ; Higher = stronger at the end, with a firmer stop
+(def out-ramp-s 0.12)    ; Seconds to ramp out at the stop
+(def rearm-erpm 600.0)   ; Powered braking returns if it rolls off this fast
 
 (def save-dist-m 100.0)  ; Save if at least this far since the last save
 (def save-wait-s 3.0)    ; Must be still for this long first
@@ -26,67 +29,122 @@
 ; ---------------- State ----------------
 
 (def loop-s 0.01)
-(def braking nil)
-(def env 0.0)              ; Lever amount after the ramp
-(def cmd-a 0.0)            ; Last commanded current, for logging
-(def saved-dist 0.0)       ; Trip distance at the last save
+(def mode 0)             ; 0 stock app, 1 braking, 2 stopped, 3 back to drive
+(def env 0.0)            ; Net brake after the ramp
+(def share 0.0)          ; Commanded share of full brake current
+(def drv 0.0)            ; Drive ramp for the hand-back
+(def dir 1.0)            ; Direction of travel when braking began
+(def rpm-s 0.0)          ; Smoothed speed
+(def rpm-low 0.0)        ; Lowest smoothed speed in this stop
+(def far 0.0)            ; Furthest point reached in this stop
+(def saved-dist 0.0)
 (def still-since (systime))
 (def still-dist (get-dist-abs))
 
 (defun clamp (x lo hi)
     (if (< x lo) lo (if (> x hi) hi x)))
 
-; Full-lever current. Read each time so profile changes are followed.
-(defun max-brake-a ()
-    (* (abs (conf-get 'l-current-min)) (clamp brake-scale 0.0 1.0)))
+; Throttle minus brake, with the stock app's deadband
+(defun net-lever (thr brk) {
+        (var p (- thr brk))
+        (if (< (abs p) deadband)
+            0.0
+            (if (> p 0.0)
+                (/ (- p deadband) (- 1.0 deadband))
+                (/ (+ p deadband) (- 1.0 deadband))))
+})
 
-; ---------------- Brake ----------------
+(defun start-braking () {
+        (setq mode 1)
+        (setq env 0.0)
+        (setq share 0.0)
+        (setq dir (if (< rpm-s 0.0) -1.0 1.0))
+        (setq rpm-low (abs rpm-s))
+        (setq far (* dir (get-dist)))
+        ; Already standing still, so there is nothing to brake
+        (if (< rpm-low stop-erpm) (setq mode 2))
+})
 
-(defun brake-step (brk thr) {
-        (if (> brk lever-on) (setq braking t))
+(defun brake-step (net) {
+        (if (and (= mode 0) (< net 0.0)) (start-braking))
 
-        (if (and braking (< brk lever-off)) {
-                (setq env 0.0)
-                (setq cmd-a 0.0)
-                (app-disable-output 200)
-                (set-current 0.0)
-                ; Only give control back once the throttle is released. The
-                ; ADC app skips its ramp after being disabled, so a held
-                ; throttle would come back as a jolt.
-                (if (< thr throttle-off) {
-                        (setq braking nil)
-                        (app-disable-output 0)
-                })
+        ; Sum is back to zero or drive
+        (if (and (or (= mode 1) (= mode 2)) (>= net 0.0)) {
+                (setq mode 3)
+                (setq drv 0.0)
         })
 
-        (if (and braking (>= brk lever-off)) {
-                ; Expires by itself, so the ADC app resumes if this script stops
-                (app-disable-output 200)
+        (if (= mode 1) {
+                (var v (* dir rpm-s))
+                (var pos (* dir (get-dist)))
 
-                ; Ramp the lever up, but follow it down at once
+                ; Only ever follow the speed down. Hall speed is jumpy at a
+                ; crawl, and following it both ways makes the brake pulse.
+                (if (or (< v rpm-low) (> v (+ rpm-low 300.0)))
+                    (setq rpm-low v))
+                (if (> pos far) (setq far pos))
+
+                ; Stopped: slow enough, or the wheel has begun to roll back
+                (if (or (< rpm-low stop-erpm)
+                        (< (* dir (get-rpm)) -50.0)
+                        (< pos (- far 0.02)))
+                    (setq mode 2))
+        })
+
+        (if (= mode 1) {
                 (setq env (+ env (/ loop-s brake-ramp-s)))
-                (if (> env brk) (setq env brk))
-
-                ; Always opposes motion, and is zero at zero speed
-                (setq cmd-a (* -1.0 env (max-brake-a)
-                        (clamp (/ (get-rpm) fade-erpm) -1.0 1.0)))
-                (set-current cmd-a 0.1)
+                (if (> env (- net)) (setq env (- net)))
+                (var x (clamp (/ (- rpm-low stop-erpm) (- ease-erpm stop-erpm)) 0.0 1.0))
+                (setq share (* env (+ end-share (* x (- 1.0 end-share)))))
         })
+
+        (if (= mode 2) {
+                (setq share (- share (/ loop-s out-ramp-s)))
+                ; Drop out at once if the wheel has started to turn back
+                (if (or (< share 0.0)
+                        (< (* dir (get-rpm)) 0.0)
+                        (< (* dir (get-dist)) (- far 0.02)))
+                    (setq share 0.0))
+                (if (> (abs rpm-s) rearm-erpm) (start-braking))
+        })
+
+        (if (or (= mode 1) (= mode 2)) {
+                (app-disable-output 200)
+                (if (and (= mode 2) (= share 0.0))
+                    (set-duty 0.0) ; Short the motor: a smooth, passive drag
+                    (set-current (* -1.0 dir share brake-scale
+                            (abs (conf-get 'l-current-min))) 0.1))
+        })
+
+        ; Ramp up to the lever sum, then give control back to the stock app
+        (if (= mode 3)
+            (if (< net 0.0)
+                (start-braking)
+                {
+                    (setq drv (+ drv (/ loop-s drive-ramp-s)))
+                    (if (>= drv net)
+                        {
+                            (setq mode 0)
+                            (app-disable-output 0)
+                        }
+                        {
+                            (app-disable-output 200)
+                            (set-current-rel drv 0.1)
+                        })
+                }))
 })
 
 ; ---------------- Odometer ----------------
 
-(defun odo-step (brk thr) {
+(defun odo-step (thr brk) {
         (var dist (get-dist-abs))
-
-        ; The trip counter was reset
-        (if (< dist saved-dist) (setq saved-dist 0.0))
+        (if (< dist saved-dist) (setq saved-dist 0.0)) ; Trip was reset
 
         ; Any movement, throttle or brake restarts the wait
-        (if (or braking
-                (> brk lever-off)
-                (> thr throttle-off)
-                (> (abs (get-rpm)) still-erpm)
+        (if (or (> mode 0)
+                (> brk 0.05)
+                (> thr 0.05)
+                (> (abs rpm-s) still-erpm)
                 (> (abs (- dist still-dist)) 0.2)) {
                 (setq still-since (systime))
                 (setq still-dist dist)
@@ -107,12 +165,13 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "brake_odo running")
+(print "brake_odo_v2 running")
 
 (loopwhile t {
-        (var brk (get-adc-decoded 1))
         (var thr (get-adc-decoded 0))
-        (brake-step brk thr)
-        (odo-step brk thr)
+        (var brk (get-adc-decoded 1))
+        (setq rpm-s (+ rpm-s (* 0.2 (- (get-rpm) rpm-s))))
+        (brake-step (net-lever thr brk))
+        (odo-step thr brk)
         (sleep loop-s)
 })
