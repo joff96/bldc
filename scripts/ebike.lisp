@@ -1,4 +1,4 @@
-; ebike_v7.lisp - throttle, coasting, braking to a stop, odometer save
+; ebike_v8.lisp - throttle, coasting, braking to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -26,7 +26,7 @@
 ; Brake
 (def brake-scale 1.0)    ; Share of your configured brake current at full lever
 (def brake-dead 0.15)    ; Lever ignored at the start
-(def brake-ramp-s 0.25)  ; Seconds from no brake to full brake
+(def brake-ramp-s 0.4)   ; Seconds from no brake to full brake
 
 ; Above low-erpm a pulled lever always gives full brake for that lever
 ; position. Below it, current = hill load + stop-gain * speed.
@@ -43,9 +43,11 @@
 (def slip-max-s 0.3)     ; Longest cut for one slip
 (def slip-share 0.15)    ; Wheel this much slower than the bike = sliding
 (def slip-erpm 250.0)    ; Plus this margin. Raise both if it cuts on dry road
-(def regrip-share 0.8)   ; Come back at this share of the force that slipped
-(def grip-min 0.35)      ; Never limit the brake below this share of full
-(def grip-build-s 1.0)   ; Seconds to build from nothing to full again
+(def regrip-share 0.45)   ; Come back at this share of the force that slipped
+(def grip-min 0.25)      ; Never limit the brake below this share of full
+(def grip-build-s 2.5)   ; Seconds to build from nothing to full again
+(def grip-hold-s 0.8)    ; Same, once nearly stopped, so it holds on a hill
+(def grip-memory-s 6.0)  ; Same, between brake pulls, so it remembers slick ground
 (def max-decel 5000.0)   ; ERPM per second. A bike cannot slow faster
 (def slide-decel 1500.0) ; Same, used while the wheel is sliding
 
@@ -148,7 +150,6 @@
         (setq load-a 0.0)
         (setq brake-a 0.0)
         (setq slipping nil)
-        (setq grip 1.0)
         (setq spin 0.0)
         (setq ra-last (abs (get-rpm-fast)))
         (setq v-ref cyc-v)
@@ -196,7 +197,8 @@
         (setq v-ref (- v-ref (* (if slipping slide-decel max-decel) dt)))
         (if (< v-ref cyc-v) (setq v-ref cyc-v))
 
-        (if (not slipping) (setq grip (+ grip (/ dt grip-build-s))))
+        (if (not slipping) (setq grip (+ grip (/ dt
+                (if (< (abs slow) 300.0) grip-hold-s grip-build-s)))))
         (if (> grip 1.0) (setq grip 1.0))
 
         (if slipping
@@ -275,7 +277,7 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "ebike_v7 running")
+(print "ebike_v8 running")
 
 (loopwhile t {
         (var thr (get-adc-decoded 0))
@@ -292,6 +294,8 @@
             (brake-step net dt)
             {
                 (setq braking nil)
+                (setq grip (+ grip (/ dt grip-memory-s)))
+                (if (> grip 1.0) (setq grip 1.0))
                 (drive-step net thr brk dt)
         })
         (odo-step thr brk)
