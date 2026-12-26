@@ -1,4 +1,4 @@
-; ebike_v12.lisp - throttle, coasting, braking to a stop, odometer save
+; ebike_v13.lisp - throttle, coasting, braking to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -361,7 +361,9 @@
                 "braking" h-brake "v8 slips" slips))
         (print (list "hall steps" (get-hall-steps)))
         (print (list "slips" slips "of those false" false-slips))
-        (loopforeach x slip-log (print x))
+        ; No loopforeach here: the firmware loads it on first use, which fails
+        ; after a power cycle and would stop this script
+        (looprange i 0 (length slip-log) (print (ix slip-log i)))
 })
 
 (defun check-slip (r slow dt) {
@@ -469,7 +471,7 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "ebike_v12 running")
+(print "ebike_v13 running")
 (if (or (< (conf-get 'l-current-max) brake-max-a)
         (< (abs (conf-get 'l-current-min)) brake-max-a))
     (print "NOTE: a VESC motor current limit is below brake-max-a"))

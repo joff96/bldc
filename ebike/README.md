@@ -34,7 +34,12 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
 - Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
 - Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
 
-## scripts/ebike_v12.lisp (latest, not yet ridden)
+## scripts/ebike_v13.lisp (latest, not yet ridden)
+- Same braking as v12. Fixes v12, which could stop at the first standstill after a power cycle: loopforeach is loaded by
+  the firmware on first use, and that fails once the ESC has been restarted. Run simulator/tests/check_late_loads.py on
+  every new script.
+
+## scripts/ebike_v12.lisp (DO NOT USE, see v13)
 - A dry ride on v11 showed the old slip method letting go with no slide: the wheel did not speed up afterwards.
   v12 checks the slower speed reading 0.12 s after each release. No real drop: the brake comes back in 0.2 s, unless
   another release follows within 0.7 s. The cause of the false readings is not known yet.
