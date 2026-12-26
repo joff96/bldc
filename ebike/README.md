@@ -34,6 +34,14 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
 - Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
 - Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
 
+## scripts/ebike_v10.lisp (latest, not yet ridden)
+- Fixed 90 A brake and 75 A drive, set in the script. VESC motor max and brake max must both be 90 A or more, because the VESC
+  applies the motor max to braking once the applied voltage reverses (below about 17 km/h).
+- v5 to v9 drew more battery current than planned: they used the detected 0.071 ohm, but rides fit 0.09 cold to 0.11 warm.
+  v10 measures it slowly while driving.
+- If the bike speeds up while braking after a slip, the brake returns harder.
+- use-hall is still nil by default.
+
 ## Plan
 1. Confirm hardware name, flash, check with the wheel up. 2. Ride with use-hall nil and read the check.
 3. If clean, set use-hall t on a dry road, then wet. Later: front wheel speed sensor, then IMU.

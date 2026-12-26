@@ -1,4 +1,4 @@
-; ebike_v9.lisp - throttle, coasting, braking to a stop, odometer save
+; ebike_v10.lisp - throttle, coasting, braking to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -11,7 +11,8 @@
 ; at the present speed, so no part of the twist is dead.
 (def drive-dead 0.05)    ; Twist ignored at the start
 (def drive-soft 0.3)     ; 0 = linear, higher = gentler first part of the twist
-(def batt-share 0.84)    ; Aim just under the battery limit, so it stays quiet
+(def drive-max-a 75.0)   ; Most motor current for driving
+(def batt-share 0.94)    ; Aim just under the battery limit, so it stays quiet
 (def drive-ramp-s 0.3)   ; Seconds from nothing to full current
 (def drive-fall-s 0.1)   ; Seconds from full current to nothing
 (def thr-min-v 0.4)      ; Throttle voltage outside these = no drive
@@ -24,7 +25,10 @@
 (def coast-a-k 0.15)     ; Extra amps per 1000 ERPM (1000 is 5.6 km/h)
 
 ; Brake
-(def brake-scale 1.0)    ; Share of your configured brake current at full lever
+; Set Motor Current Max AND Motor Current Max Brake in the VESC to at least
+; brake-max-a. Below about 17 km/h the VESC uses the first one for braking.
+(def brake-max-a 90.0)   ; Motor current at full lever, at every speed
+(def brake-full 0.95)    ; Lever reading that counts as full
 (def brake-dead 0.15)    ; Lever ignored at the start
 (def brake-ramp-s 0.4)   ; Seconds from no brake to full brake
 
@@ -52,6 +56,11 @@
 (def regrip-share 0.45)   ; Come back at this share of the force that slipped
 (def grip-min 0.25)      ; Never limit the brake below this share of full
 (def grip-build-s 2.5)   ; Seconds to build from nothing to full again
+; Steep hills: if the bike speeds up while braking after a slip, bring the
+; brake back harder for the rest of that brake pull.
+(def hill-share 0.75)    ; Instead of regrip-share
+(def hill-build-s 1.0)   ; Instead of grip-build-s
+(def hill-rise 90.0)     ; ERPM gained in 0.25 s that counts as speeding up
 (def grip-hold-s 0.8)    ; Same, once nearly stopped, so it holds on a hill
 (def grip-memory-s 6.0)  ; Same, between brake pulls, so it remembers slick ground
 (def max-decel 5000.0)   ; ERPM per second. A bike cannot slow faster
@@ -71,7 +80,14 @@
 (def rpm-f 0.0)          ; Speed for the battery sum
 (def vin-f (get-vin))    ; Battery voltage, very slow so sag cannot hunt
 (def armed nil)          ; Throttle must be seen released once first
-(def motor-r (* 0.001 (conf-get 'foc-motor-r)))          ; Stored in mOhm
+; Real resistance is higher than the detected one and rises with heat, so it
+; is measured slowly while driving. Starts 30 percent above the detected one.
+(def motor-r0 (* 0.001 (conf-get 'foc-motor-r)))          ; Stored in mOhm
+(def motor-r (* 1.3 motor-r0))
+(def hill nil)
+(def hill-v 0.0)
+(def hill-t (systime))
+(def hill-st 0)          ; 0 idle, 1 waiting for a base speed, 2 comparing
 (def motor-flux (* 0.001 (conf-get 'foc-motor-flux-linkage))) ; In mWb
 (def rpm-s 0.0)          ; Lightly smoothed speed
 (def v-est 0.0)          ; Estimated speed, smooth even at a crawl
@@ -115,7 +131,7 @@
         (if (> p drive-dead)
             (/ (- p drive-dead) (- 1.0 drive-dead))
             (if (< p (- brake-dead))
-                (/ (+ p brake-dead) (- 1.0 brake-dead))
+                (clamp (/ (+ p brake-dead) (- brake-full brake-dead)) -1.0 0.0)
                 0.0))
 })
 
@@ -127,7 +143,24 @@
         (var p (/ (* vin-f batt-share (conf-get 'l-in-current-max)) 1.5))
         (var i (/ (- (sqrt (+ (* bemf bemf) (* 4.0 motor-r p))) bemf)
                 (* 2.0 motor-r)))
-        (clamp i 0.0 (conf-get 'l-current-max))
+        (clamp i 0.0 (drive-top))
+})
+
+(defun drive-top () {
+        (var m (conf-get 'l-current-max))
+        (if (< m drive-max-a) m drive-max-a)
+})
+
+; Resistance that explains the battery power now being used. Takes seconds to
+; change, so it cannot make a feedback loop.
+(defun learn-r (dt) {
+        (var i (get-current))
+        (if (and (> i 25.0) (> drive-a 25.0) (> rpm-f 1000.0)) {
+                (var r (/ (- (/ (* (get-current-in) (get-vin)) (* 1.5 i))
+                        (* motor-flux rpm-f 0.10472)) i))
+                (setq motor-r (+ motor-r (* (/ dt 3.0)
+                        (- (clamp r motor-r0 (* 2.5 motor-r0)) motor-r))))
+        })
 })
 
 ; Fades in from 4 to 8 km/h, forwards only, off if the brake is touched
@@ -138,7 +171,8 @@
         0.0))
 
 (defun drive-step (net thr brk dt) {
-        (var top (conf-get 'l-current-max))
+        (var top (drive-top))
+        (learn-r dt)
         (var volts (get-adc 0))
         (var ok (and (> volts thr-min-v) (< volts thr-max-v)))
         (if (and ok (< thr drive-dead)) (setq armed t))
@@ -159,7 +193,28 @@
 
 ; ---------------- Brake ----------------
 
+(defun brake-top () {
+        (var m (abs (conf-get 'l-current-min)))
+        (if (< m brake-max-a) m brake-max-a)
+})
+
+; After a slip: take the speed once the average has settled, look again 0.25 s
+; later. Faster now means the hill is winning.
+(defun check-hill () {
+        (if (and (= hill-st 1) (> (secs-since hill-t) 0.12)) {
+                (setq hill-v cyc-v)
+                (setq hill-st 2)
+        })
+        (if (and (= hill-st 2) (> (secs-since hill-t) 0.37)) {
+                (if (> cyc-v (+ hill-v hill-rise)) (setq hill t))
+                (if (< cyc-v (- hill-v hill-rise)) (setq hill nil))
+                (setq hill-st 0)
+        })
+})
+
 (defun start-braking () {
+        (setq hill nil)
+        (setq hill-st 0)
         (setq braking t)
         (setq hall-fit (and has-hall (get-rpm-hall)
                 (< (ix (get-hall-steps) 6) hall-scatter)))
@@ -187,7 +242,8 @@
 })
 
 (defun start-slip () {
-        (setq grip (* regrip-share (if (< env grip) env grip)))
+        (setq hill-st 0)
+        (setq grip (* (if hill hill-share regrip-share) (if (< env grip) env grip)))
         (if (< grip grip-min) (setq grip grip-min))
         (setq slipping t)
         (setq slips (+ slips 1))
@@ -253,7 +309,7 @@
         (if (< v-ref cyc-v) (setq v-ref cyc-v))
 
         (if (not slipping) (setq grip (+ grip (/ dt
-                (if (< (abs slow) 300.0) grip-hold-s grip-build-s)))))
+                (if (< (abs slow) 300.0) grip-hold-s (if hill hill-build-s grip-build-s))))))
         (if (> grip 1.0) (setq grip 1.0))
 
         (if slipping
@@ -263,6 +319,8 @@
                          (> ra (* 0.5 v-ref))
                          (< spin 9000.0))) {
                     (setq slipping nil)
+                    (setq hill-st 1)
+                    (setq hill-t (systime))
                     (setq v-ref cyc-v)
                     (setq v-est r)
             })
@@ -279,10 +337,11 @@
         (if (not braking) (start-braking))
         (var r (get-rpm))
         (check-slip wheel-v r dt) ; The normal reading lags by 60 ms
+        (check-hill)
         (if (not slipping) (estimate dt))
         (setq env (+ env (/ dt brake-ramp-s)))
         (if (> env (- net)) (setq env (- net)))
-        (var lim (* (if (< env grip) env grip) brake-scale (abs (conf-get 'l-current-min))))
+        (var lim (* (if (< env grip) env grip) (brake-top)))
         (if slipping
             (setq brake-a 0.0)
             (if (> (abs r) low-erpm)
@@ -336,7 +395,10 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "ebike_v9 running")
+(print "ebike_v10 running")
+(if (or (< (conf-get 'l-current-max) brake-max-a)
+        (< (abs (conf-get 'l-current-min)) brake-max-a))
+    (print "NOTE: a VESC motor current limit is below brake-max-a"))
 
 (loopwhile t {
         (var thr (get-adc-decoded 0))
