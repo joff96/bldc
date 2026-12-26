@@ -1,4 +1,4 @@
-; brake_odo_v3.lisp - blended levers, brake to a stop and hold, odometer save
+; brake_odo_v4.lisp - blended levers, brake to a stop and hold, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -13,11 +13,19 @@
 (def brake-ramp-s 0.25)  ; Seconds from no brake to full brake
 (def drive-ramp-s 0.3)   ; Same as the positive ramp time in your ADC app
 
-; Near zero, brake current = hill load + stop-gain * speed. The hill load
-; is estimated live, so it settles at zero on the flat and holds on a hill.
-(def stop-gain 0.20)     ; Amps per ERPM. Higher = firmer stop, may judder
-(def est-speed 3.0)      ; Hill estimate speed. Lower = smoother, slower
+; Above low-erpm a pulled lever always gives full brake for that lever
+; position. Below it, current = hill load + stop-gain * speed.
+(def low-erpm 800.0)
+(def stop-gain 0.15)     ; Amps per ERPM. Higher = firmer stop, may judder
+(def est-speed 2.5)      ; Hill estimate speed. Lower = smoother, slower
+(def smooth-s 0.05)      ; Smooths the brake current below low-erpm
 (def erpm-per-as 14.0)   ; ERPM per second lost per amp, for bike and rider
+
+; Rear wheel slip. Brake is let go only while the wheel is sliding, never
+; for longer than slip-max-s, then comes back by itself.
+(def slip-max-s 0.3)     ; Longest cut for one slip
+(def regrip-share 0.5)   ; Brake returns at this share, then ramps up
+(def max-decel 5000.0)   ; ERPM per second. A bike cannot slow faster
 
 (def save-dist-m 100.0)  ; Save if at least this far since the last save
 (def save-wait-s 3.0)    ; Must be still for this long first
@@ -34,9 +42,10 @@
 (def v-est 0.0)          ; Estimated speed, smooth even at a crawl
 (def load-a 0.0)         ; Estimated hill load, in motor amps
 (def brake-a 0.0)        ; Brake current, positive opposes forward motion
-(def authority 1.0)      ; Cut back if the wheel swings, e.g. off the ground
-(def side 0)             ; Last clear direction of rotation
-(def t-side (systime))
+(def v-ref 0.0)          ; Estimated bike speed, ignoring wheel slip
+(def slipping nil)
+(def t-slip (systime))
+(def slips 0)            ; Count, for the log
 (def t-last (systime))
 (def saved-dist 0.0)
 (def still-since (systime))
@@ -61,8 +70,8 @@
         (setq v-est rpm-s)
         (setq load-a 0.0)
         (setq brake-a 0.0)
-        (setq authority 1.0)
-        (setq side 0)
+        (setq slipping nil)
+        (setq v-ref (abs rpm-s))
 })
 
 ; Tracks speed and hill load together from the current being applied
@@ -77,20 +86,31 @@
                 (- top) top))
 })
 
-; A bike cannot swing from 150 ERPM one way to 150 the other in 0.12 s.
-; Only a wheel off the ground can, so then cut the brake right back.
-(defun check-swing () {
-        (var r (get-rpm))
-        (var now (if (> r 150.0) 1 (if (< r -150.0) -1 0)))
-        (if (not (= now 0)) {
-                (if (and (= now (- side)) (< (secs-since t-side) 0.12)) {
-                        (setq authority (* authority 0.3))
-                        (setq v-est r)
-                        (setq load-a 0.0)
-                })
-                (setq side now)
-                (setq t-side (systime))
-        })
+(defun start-slip () {
+        (setq slipping t)
+        (setq slips (+ slips 1))
+        (setq t-slip (systime))
+})
+
+; Spots a sliding wheel and always ends the cut by itself
+(defun check-slip (r dt) {
+        (var ra (abs r))
+        (setq v-ref (- v-ref (* max-decel dt)))
+        (if (< v-ref ra) (setq v-ref ra))
+
+        (if slipping
+            (if (or (> (secs-since t-slip) slip-max-s)
+                    (and (> v-ref 400.0) (> ra (* 0.8 v-ref)))) {
+                    (setq slipping nil)
+                    (setq v-ref ra)
+                    (setq v-est r)
+                    (setq env (* env regrip-share))
+            })
+            (if (or (and (> v-ref 700.0)
+                         (< ra (- (* 0.85 v-ref) 300.0)))
+                    ; Brake is spinning the wheel the wrong way
+                    (and (> ra 400.0) (< (* r brake-a) 0.0)))
+                (start-slip)))
 })
 
 (defun brake-step (net dt) {
@@ -103,13 +123,27 @@
         })
 
         (if (= mode 1) {
-                (estimate dt)
-                (check-swing)
+                (var r (get-rpm))
+                (check-slip r dt)
+                (if (not slipping) (estimate dt))
                 (setq env (+ env (/ dt brake-ramp-s)))
                 (if (> env (- net)) (setq env (- net)))
-                (var lim (* env authority brake-scale
-                        (abs (conf-get 'l-current-min))))
-                (setq brake-a (clamp (+ load-a (* stop-gain v-est)) (- lim) lim))
+                (var lim (* env brake-scale (abs (conf-get 'l-current-min))))
+                (if slipping
+                    (setq brake-a 0.0)
+                    (if (> (abs r) low-erpm)
+                        {
+                            (setq brake-a (if (> r 0.0) lim (- lim)))
+                            (setq load-a 0.0)
+                            (setq v-est r)
+                        }
+                        {
+                            (var want (clamp (+ load-a (* stop-gain v-est))
+                                (- lim) lim))
+                            (setq brake-a (clamp (+ brake-a
+                                (* (clamp (/ dt smooth-s) 0.0 1.0) (- want brake-a)))
+                                (- lim) lim))
+                        }))
                 (app-disable-output 200)
                 (set-current (- brake-a) 0.1)
         })
@@ -163,7 +197,7 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "brake_odo_v3 running")
+(print "brake_odo_v4 running")
 
 (loopwhile t {
         (var thr (get-adc-decoded 0))
