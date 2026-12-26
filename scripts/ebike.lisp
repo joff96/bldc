@@ -1,4 +1,4 @@
-; brake_odo_v2.lisp - blended levers, brake to a stop, odometer save
+; brake_odo_v3.lisp - blended levers, brake to a stop and hold, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -13,13 +13,11 @@
 (def brake-ramp-s 0.25)  ; Seconds from no brake to full brake
 (def drive-ramp-s 0.3)   ; Same as the positive ramp time in your ADC app
 
-; Brake force is full down to ease-erpm, then eases to end-share of the
-; lever at stop-erpm, then ramps out and stays out. 178 ERPM is 1 km/h.
-(def ease-erpm 450.0)
-(def stop-erpm 100.0)    ; Lower = brakes later, more risk of rocking back
-(def end-share 0.5)      ; Higher = stronger at the end, with a firmer stop
-(def out-ramp-s 0.12)    ; Seconds to ramp out at the stop
-(def rearm-erpm 600.0)   ; Powered braking returns if it rolls off this fast
+; Near zero, brake current = hill load + stop-gain * speed. The hill load
+; is estimated live, so it settles at zero on the flat and holds on a hill.
+(def stop-gain 0.20)     ; Amps per ERPM. Higher = firmer stop, may judder
+(def est-speed 3.0)      ; Hill estimate speed. Lower = smoother, slower
+(def erpm-per-as 14.0)   ; ERPM per second lost per amp, for bike and rider
 
 (def save-dist-m 100.0)  ; Save if at least this far since the last save
 (def save-wait-s 3.0)    ; Must be still for this long first
@@ -29,14 +27,17 @@
 ; ---------------- State ----------------
 
 (def loop-s 0.01)
-(def mode 0)             ; 0 stock app, 1 braking, 2 stopped, 3 back to drive
+(def mode 0)             ; 0 stock app, 1 braking, 2 back to drive
 (def env 0.0)            ; Net brake after the ramp
-(def share 0.0)          ; Commanded share of full brake current
 (def drv 0.0)            ; Drive ramp for the hand-back
-(def dir 1.0)            ; Direction of travel when braking began
-(def rpm-s 0.0)          ; Smoothed speed
-(def rpm-low 0.0)        ; Lowest smoothed speed in this stop
-(def far 0.0)            ; Furthest point reached in this stop
+(def rpm-s 0.0)          ; Lightly smoothed speed
+(def v-est 0.0)          ; Estimated speed, smooth even at a crawl
+(def load-a 0.0)         ; Estimated hill load, in motor amps
+(def brake-a 0.0)        ; Brake current, positive opposes forward motion
+(def authority 1.0)      ; Cut back if the wheel swings, e.g. off the ground
+(def side 0)             ; Last clear direction of rotation
+(def t-side (systime))
+(def t-last (systime))
 (def saved-dist 0.0)
 (def still-since (systime))
 (def still-dist (get-dist-abs))
@@ -57,71 +58,68 @@
 (defun start-braking () {
         (setq mode 1)
         (setq env 0.0)
-        (setq share 0.0)
-        (setq dir (if (< rpm-s 0.0) -1.0 1.0))
-        (setq rpm-low (abs rpm-s))
-        (setq far (* dir (get-dist)))
-        ; Already standing still, so there is nothing to brake
-        (if (< rpm-low stop-erpm) (setq mode 2))
+        (setq v-est rpm-s)
+        (setq load-a 0.0)
+        (setq brake-a 0.0)
+        (setq authority 1.0)
+        (setq side 0)
 })
 
-(defun brake-step (net) {
+; Tracks speed and hill load together from the current being applied
+(defun estimate (dt) {
+        (var top (conf-get 'l-current-max))
+        (var e (- (get-rpm) v-est))
+        (var applied (clamp brake-a (- top) top))
+        (setq v-est (+ v-est (* dt (+ (* erpm-per-as (- load-a applied))
+                        (* 2.0 est-speed e)))))
+        (setq load-a (clamp
+                (+ load-a (* dt (/ (* est-speed est-speed e) erpm-per-as)))
+                (- top) top))
+})
+
+; A bike cannot swing from 150 ERPM one way to 150 the other in 0.12 s.
+; Only a wheel off the ground can, so then cut the brake right back.
+(defun check-swing () {
+        (var r (get-rpm))
+        (var now (if (> r 150.0) 1 (if (< r -150.0) -1 0)))
+        (if (not (= now 0)) {
+                (if (and (= now (- side)) (< (secs-since t-side) 0.12)) {
+                        (setq authority (* authority 0.3))
+                        (setq v-est r)
+                        (setq load-a 0.0)
+                })
+                (setq side now)
+                (setq t-side (systime))
+        })
+})
+
+(defun brake-step (net dt) {
         (if (and (= mode 0) (< net 0.0)) (start-braking))
 
         ; Sum is back to zero or drive
-        (if (and (or (= mode 1) (= mode 2)) (>= net 0.0)) {
-                (setq mode 3)
+        (if (and (= mode 1) (>= net 0.0)) {
+                (setq mode 2)
                 (setq drv 0.0)
         })
 
         (if (= mode 1) {
-                (var v (* dir rpm-s))
-                (var pos (* dir (get-dist)))
-
-                ; Only ever follow the speed down. Hall speed is jumpy at a
-                ; crawl, and following it both ways makes the brake pulse.
-                (if (or (< v rpm-low) (> v (+ rpm-low 300.0)))
-                    (setq rpm-low v))
-                (if (> pos far) (setq far pos))
-
-                ; Stopped: slow enough, or the wheel has begun to roll back
-                (if (or (< rpm-low stop-erpm)
-                        (< (* dir (get-rpm)) -50.0)
-                        (< pos (- far 0.02)))
-                    (setq mode 2))
-        })
-
-        (if (= mode 1) {
-                (setq env (+ env (/ loop-s brake-ramp-s)))
+                (estimate dt)
+                (check-swing)
+                (setq env (+ env (/ dt brake-ramp-s)))
                 (if (> env (- net)) (setq env (- net)))
-                (var x (clamp (/ (- rpm-low stop-erpm) (- ease-erpm stop-erpm)) 0.0 1.0))
-                (setq share (* env (+ end-share (* x (- 1.0 end-share)))))
-        })
-
-        (if (= mode 2) {
-                (setq share (- share (/ loop-s out-ramp-s)))
-                ; Drop out at once if the wheel has started to turn back
-                (if (or (< share 0.0)
-                        (< (* dir (get-rpm)) 0.0)
-                        (< (* dir (get-dist)) (- far 0.02)))
-                    (setq share 0.0))
-                (if (> (abs rpm-s) rearm-erpm) (start-braking))
-        })
-
-        (if (or (= mode 1) (= mode 2)) {
+                (var lim (* env authority brake-scale
+                        (abs (conf-get 'l-current-min))))
+                (setq brake-a (clamp (+ load-a (* stop-gain v-est)) (- lim) lim))
                 (app-disable-output 200)
-                (if (and (= mode 2) (= share 0.0))
-                    (set-duty 0.0) ; Short the motor: a smooth, passive drag
-                    (set-current (* -1.0 dir share brake-scale
-                            (abs (conf-get 'l-current-min))) 0.1))
+                (set-current (- brake-a) 0.1)
         })
 
         ; Ramp up to the lever sum, then give control back to the stock app
-        (if (= mode 3)
+        (if (= mode 2)
             (if (< net 0.0)
                 (start-braking)
                 {
-                    (setq drv (+ drv (/ loop-s drive-ramp-s)))
+                    (setq drv (+ drv (/ dt drive-ramp-s)))
                     (if (>= drv net)
                         {
                             (setq mode 0)
@@ -165,13 +163,15 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "brake_odo_v2 running")
+(print "brake_odo_v3 running")
 
 (loopwhile t {
         (var thr (get-adc-decoded 0))
         (var brk (get-adc-decoded 1))
         (setq rpm-s (+ rpm-s (* 0.2 (- (get-rpm) rpm-s))))
-        (brake-step (net-lever thr brk))
+        (var dt (clamp (secs-since t-last) 0.002 0.05))
+        (setq t-last (systime))
+        (brake-step (net-lever thr brk) dt)
         (odo-step thr brk)
         (sleep loop-s)
 })
