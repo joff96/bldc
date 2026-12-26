@@ -1,4 +1,4 @@
-; ebike_v10.lisp - throttle, coasting, braking to a stop, odometer save
+; ebike_v11.lisp - throttle, coasting, braking to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -12,7 +12,8 @@
 (def drive-dead 0.05)    ; Twist ignored at the start
 (def drive-soft 0.3)     ; 0 = linear, higher = gentler first part of the twist
 (def drive-max-a 75.0)   ; Most motor current for driving
-(def batt-share 0.94)    ; Aim just under the battery limit, so it stays quiet
+(def drive-batt-a 20.0)  ; Battery current at full throttle. Keep Battery Current
+                         ; Max in the VESC at 30, as slow braking uses it too
 (def drive-ramp-s 0.3)   ; Seconds from nothing to full current
 (def drive-fall-s 0.1)   ; Seconds from full current to nothing
 (def thr-min-v 0.4)      ; Throttle voltage outside these = no drive
@@ -28,6 +29,7 @@
 ; Set Motor Current Max AND Motor Current Max Brake in the VESC to at least
 ; brake-max-a. Below about 17 km/h the VESC uses the first one for braking.
 (def brake-max-a 90.0)   ; Motor current at full lever, at every speed
+(def brake-batt-a 30.0)  ; Most current the brake may push into the battery
 (def brake-full 0.95)    ; Lever reading that counts as full
 (def brake-dead 0.15)    ; Lever ignored at the start
 (def brake-ramp-s 0.4)   ; Seconds from no brake to full brake
@@ -140,7 +142,7 @@
 ; Motor current that draws the target battery current at this speed
 (defun available-a () {
         (var bemf (* motor-flux rpm-f 0.10472))
-        (var p (/ (* vin-f batt-share (conf-get 'l-in-current-max)) 1.5))
+        (var p (/ (* vin-f drive-batt-a) 1.5))
         (var i (/ (- (sqrt (+ (* bemf bemf) (* 4.0 motor-r p))) bemf)
                 (* 2.0 motor-r)))
         (clamp i 0.0 (drive-top))
@@ -195,7 +197,16 @@
 
 (defun brake-top () {
         (var m (abs (conf-get 'l-current-min)))
-        (if (< m brake-max-a) m brake-max-a)
+        (if (> m brake-max-a) (setq m brake-max-a))
+        ; Motor current that charges the battery with brake-batt-a at this
+        ; speed. Only matters at high speed, lower down it never gets there.
+        (var bemf (* motor-flux (abs rpm-s) 0.10472))
+        (var d (- (* bemf bemf) (* 4.0 motor-r (/ (* vin-f brake-batt-a) 1.5))))
+        (if (> d 0.0) {
+                (var i (/ (- bemf (sqrt d)) (* 2.0 motor-r)))
+                (if (< i m) (setq m i))
+        })
+        m
 })
 
 ; After a slip: take the speed once the average has settled, look again 0.25 s
@@ -395,7 +406,7 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "ebike_v10 running")
+(print "ebike_v11 running")
 (if (or (< (conf-get 'l-current-max) brake-max-a)
         (< (abs (conf-get 'l-current-min)) brake-max-a))
     (print "NOTE: a VESC motor current limit is below brake-max-a"))

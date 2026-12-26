@@ -34,7 +34,13 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
 - Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
 - Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
 
-## scripts/ebike_v10.lisp (latest, not yet ridden)
+## scripts/ebike_v11.lisp (latest, not yet ridden)
+- As v10, with battery current set in the script: drive-batt-a 20 (throttle) and brake-batt-a 30 (most the brake may charge
+  the battery with). The motor limits stay 75 A drive and 90 A brake.
+- At 50 V the 30 A charge limit holds the brake below 90 A above roughly 40 km/h.
+- Keep the VESC battery limits at 30 A or more each way. Slow braking draws from the battery.
+
+## scripts/ebike_v10.lisp (not ridden)
 - Fixed 90 A brake and 75 A drive, set in the script. VESC motor max and brake max must both be 90 A or more, because the VESC
   applies the motor max to braking once the applied voltage reverses (below about 17 km/h).
 - v5 to v9 drew more battery current than planned: they used the detected 0.071 ohm, but rides fit 0.09 cold to 0.11 warm.
