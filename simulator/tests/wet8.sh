@@ -1,0 +1,5 @@
+cd /tmp/vescsrc/c_release_7_00/lispBM/lispBM/repl
+M='(def z0 nil)(def ts 0.0)(def tr 0.0)(def lat 0.0)(def done nil)(defun met () {(if (and (not z0) (> tm 0.5)) (setq z0 (pget 2))) (var v (pget 0))(var w (pget 4)) (if (and z0 (not done) (> v 1.0)) {(setq tr (+ tr loop-s)) (if (< w (* 0.6 v)) (setq ts (+ ts loop-s))) (var sl (/ (- v w) (* 0.06 (if (> v 0.8) v 0.8)))) (if (< (* sl sl) 1.0) (setq lat (+ lat (* loop-s (sqrt (- 1.0 (* sl sl)))))))}) (if (and z0 (not done) (< v 0.3)) {(setq done t) (print (list "R" (- (pget 2) z0) (/ ts tr) (/ lat tr)))})})'
+g(){ bash /tmp/simt/run6.sh wt /tmp/simt/c/var.lisp "(def tend 16.0)$M(pset 6 6.0)(pset 7 2.0)(pset 0 $1)(defun scenario () {(if (> tm 0.5) (setq bin 1.0)) $2 (met)})" 2>&1 | grep -E '^\("R"|rror' | head -1 | sed 's/f32//g;s/("R" //;s/)//' | awk '{printf "%.1fm lock%d%% side%d%% | ",$1,$2*100,$3*100}'; }
+A(){ echo "(pset 4 (if (= (mod (to-i (* tm $3)) 2) 0) $1 $2))"; }
+g 3.6 '(pset 4 0.25)'; g 3.6 "$(A 0.45 0.15 5)"; g 7.0 '(pset 4 0.25)'; g 7.0 '(pset 4 0.18)'; g 7.0 "$(A 0.5 0.2 4)"; g 7.0 "$(A 0.6 0.3 8)"; g 7.0 '(pset 4 0.8)'; echo
