@@ -1,4 +1,4 @@
-; ebike_v14.lisp - throttle, coasting, braking to a stop, odometer save
+; ebike_v15.lisp - throttle, coasting, braking to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -56,14 +56,6 @@
 (def slip-share 0.15)    ; Wheel this much slower than the bike = sliding
 (def slip-erpm 250.0)    ; Plus this margin. Raise both if it cuts on dry road
 (def regrip-share 0.45)   ; Come back at this share of the force that slipped
-; False alarms: a real slide also shows in the slower speed reading. If that
-; has not dropped by check-s after letting go, the brake comes straight back.
-; A second alarm within again-s always counts as a real slide.
-(def check-s 0.12)
-(def check-share 0.04)   ; Drop that counts as real
-(def check-erpm 200.0)   ; Plus this margin, for normal slowing
-(def check-back-s 0.2)   ; Seconds from nothing to full when it comes back
-(def again-s 0.7)
 (def grip-min 0.25)      ; Never limit the brake below this share of full
 (def grip-build-s 2.5)   ; Seconds to build from nothing to full again
 ; Steep hills: if the bike speeds up while braking after a slip, bring the
@@ -108,12 +100,10 @@
 ; Needs ebike firmware 2. Earlier ones read false dips under hard braking.
 (def has-hall (and (eq (first (trap (get-rpm-hall))) 'exit-ok)
         (> (length (get-hall-steps)) 9)))
-(def hall-log nil)       ; Last times it saw a slip while braking, newest first
 (def hall-t (systime))
 (def dip 0.0)            ; Largest dip under the averaged speed, this 0.5 s
 (def dip-max 0.0)        ; Same for all braking without a slip
 (def dip-t (systime))
-(def chk-hall nil)
 (def hall-fit nil)       ; Steps learned and even enough, checked at each brake pull
 (def hall-on nil)        ; Corrected speed in use right now
 (def h-ref 0.0)          ; Check: bike speed as the corrected speed sees it
@@ -134,18 +124,6 @@
 (def grip 1.0)           ; Brake limit after a slip, climbs back to 1
 (def t-slip (systime))
 (def slips 0)            ; Count, for the log
-(def false-slips 0)      ; Of those, how many turned out false
-(def chk 0)              ; 1 = checking the last slip, 2 = bringing brake back
-(def chk-grip 1.0)       ; Brake share before the slip
-(def chk-ref 0.0)        ; Slow speed reading before the slip
-(def chk-min 0.0)        ; Its lowest since
-(def chk-low 0.0)        ; Lowest averaged fast reading since
-(def chk-amps 0.0)
-(def t-undo 0.0)
-(def undone nil)
-(def slow-hi 0.0)        ; Recent top of the slow reading
-(def erpm-kmh 177.526)
-(def slip-log nil)       ; Last slips, newest first
 (def t-last (systime))
 (def loop-dt loop-s)     ; Measured loop time
 (def saved-dist 0.0)
@@ -263,8 +241,6 @@
         (setq load-a 0.0)
         (setq brake-a 0.0)
         (setq slipping nil)
-        (setq chk 0)
-        (setq slow-hi (abs (get-rpm)))
         (setq spin 0.0)
         (setq ra-last (abs wheel-v))
         (setq v-ref cyc-v)
@@ -282,37 +258,7 @@
                 (- top) top))
 })
 
-; Decides whether the last slip was real, check-s after it started
-(defun judge-slip (ra) {
-        (if (< ra chk-min) (setq chk-min ra))
-        (if (< cyc-v chk-low) (setq chk-low cyc-v))
-        (if (> (secs-since t-slip) check-s) {
-                (var real (< chk-min (- (* (- 1.0 check-share) chk-ref) check-erpm)))
-                ; kmh before, lowest slow kmh, lowest fast kmh, amps, 1 = real
-                (setq slip-log (cons (list (/ chk-ref erpm-kmh) (/ chk-min erpm-kmh)
-                        (/ chk-low erpm-kmh) chk-amps (if real 1 0))
-                        (take slip-log 11)))
-                (setq chk 0)
-                (if (not real) {
-                        (setq false-slips (+ false-slips 1))
-                        ; Only the corrected speed has shown false alarms so far
-                        (if (and chk-hall (not (and undone (< (secs-since t-undo) again-s)))) {
-                                (setq chk 2)
-                                (setq undone t)
-                                (setq t-undo (systime))
-                        })
-                })
-        })
-})
-
 (defun start-slip () {
-        (setq chk 1)
-        (setq chk-hall hall-on)
-        (setq chk-grip (if (< env grip) env grip))
-        (setq chk-ref slow-hi)
-        (setq chk-min slow-hi)
-        (setq chk-low cyc-v)
-        (setq chk-amps (abs brake-a))
         (setq hill-st 0)
         (setq grip (* (if hill hill-share regrip-share) (if (< env grip) env grip)))
         (if (< grip grip-min) (setq grip grip-min))
@@ -354,14 +300,10 @@
         (if (< h-ref v) (setq h-ref v))
         (var low (and (> h-ref 700.0)
                 (< v (- (* (- 1.0 hall-share) h-ref) hall-erpm))))
-        ; One skid counts once
-        (if (and low (not h-low) (> (secs-since hall-t) 0.4)) {
+        (if (and low (not h-low) (> (secs-since hall-t) 0.4)) { ; One skid counts once
                 (setq hall-t (systime))
-                (if braking {
-                        (setq h-brake (+ h-brake 1))
-                        (setq hall-log (cons (list (/ h-ref erpm-kmh) (/ v erpm-kmh)
-                                (/ cyc-avg erpm-kmh) (abs brake-a)) (take hall-log 7)))
-                    }
+                (if braking
+                    (setq h-brake (+ h-brake 1))
                     (setq h-alarms (+ h-alarms 1)))
         })
         ; How far it falls below the averaged speed while the wheel grips
@@ -387,10 +329,6 @@
                 "would release" h-brake "not braking" h-alarms "in s" h-time))
         (print (list "hall worst dip %" (* 100.0 dip-max)))
         (print (list "hall steps" (get-hall-steps)))
-        ; No loopforeach here: the firmware loads it on first use, which fails
-        ; after a power cycle and would stop this script
-        (looprange i 0 (length slip-log) (print (list "release" (ix slip-log i))))
-        (looprange i 0 (length hall-log) (print (list "hall" (ix hall-log i))))
 })
 
 (defun check-slip (r slow dt) {
@@ -402,17 +340,6 @@
 
         (if (not slipping) (setq grip (+ grip (/ dt
                 (if (< (abs slow) 300.0) grip-hold-s (if hill hill-build-s grip-build-s))))))
-        (var sa (abs slow))
-        (setq slow-hi (- slow-hi (* 1600.0 dt)))
-        (if (< slow-hi sa) (setq slow-hi sa))
-        (if (= chk 1) (judge-slip sa))
-        (if (and (= chk 2) (not slipping)) {
-                (setq grip (+ grip (/ dt check-back-s)))
-                (if (>= grip chk-grip) {
-                        (setq chk 0)
-                        (setq grip chk-grip)
-                })
-        })
         (if (> grip 1.0) (setq grip 1.0))
 
         (if slipping
@@ -498,7 +425,7 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "ebike_v14 running")
+(print "ebike_v15 running")
 (if (or (< (conf-get 'l-current-max) brake-max-a)
         (< (abs (conf-get 'l-current-min)) brake-max-a))
     (print "NOTE: a VESC motor current limit is below brake-max-a"))

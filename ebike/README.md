@@ -34,7 +34,13 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
 - Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
 - Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
 
-## Firmware 2 and scripts/ebike_v14.lisp (latest, not yet ridden)
+## scripts/ebike_v15.lisp (latest, not yet ridden, use with firmware 2)
+- v11 braking plus the Hall check of v14. v14 stopped with out_of_memory soon after starting: the controller has 2750 LispBM
+  cells, v14 needs nearly all of them and v13 has only about 200-300 spare. v15 has at least 500 spare, like v11.
+- Run simulator/tests/memory.sh on every new script. It must pass at 2250. The normal simulator has 40000 cells and hides this.
+- Is the script alive? (secs-since t-last) in the REPL must stay under about 0.05.
+
+## Firmware 2 and scripts/ebike_v14.lisp (v14: DO NOT USE, see v15)
 - Ride of 27 Dec 10:31 was v11 with use-hall t: it released on normal roads. With use-hall nil the same street gave none.
 - Likely cause: one Hall sensor's switching point moves with motor current. The learned single steps differ by up to 3.4 deg
   between rides, while half turns stay within 0.6 deg. Firmware 1 used a single step below 3300 ERPM, two above.
@@ -44,7 +50,7 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
   its worst dip against the averaged speed while the wheel grips.
 - v14 brings the brake straight back after a false release only when the Hall speed is in control.
 
-## scripts/ebike_v13.lisp (ridden 27 Dec, good)
+## scripts/ebike_v13.lisp (ridden 27 Dec, but short of memory, use v15)
 - Same braking as v12. Fixes v12, which could stop at the first standstill after a power cycle: loopforeach is loaded by
   the firmware on first use, and that fails once the ESC has been restarted. Run simulator/tests/check_late_loads.py on
   every new script.
