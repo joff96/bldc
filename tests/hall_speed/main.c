@@ -21,6 +21,7 @@ static hall_speed_state s;
 static int fails;
 static double load_shift; // [deg] How far one sensor moves with the motor current
 
+static bool can_learn = true;
 static double rnd(void) { return 2.0 * rand() / RAND_MAX - 1.0; }
 
 // Edge at the end of sector i of pole pair p, absolute electrical angle
@@ -55,7 +56,7 @@ static void setup(double stat, double magnet, unsigned seed) {
 
 static double tick(double erpm) {
 	th += erpm / 60.0 * TURN * DT;
-	hall_speed_update(&s, hall(th), table, DT);
+	hall_speed_update(&s, hall(th), table, DT, can_learn);
 	return ERPM(s.speed);
 }
 
@@ -175,15 +176,54 @@ int main(void) {
 	mx = 0;
 	for (int i = 0;i < 3 * FS;i++) {
 		th += 1800 / 60.0 * TURN * DT;
-		hall_speed_update(&s, hall(th) & 6, table, DT);
+		hall_speed_update(&s, hall(th) & 6, table, DT, can_learn);
 		if (!isfinite(s.speed)) mx = 1e9;
 	}
 	check("broken Hall wire: never ready", !s.ready && mx == 0, s.skips);
 
+	// One missed step now and then must only dip until the next step comes
+	double low_ms = 0;
+	for (int m = 0;m < 50;m++) {
+		load_shift = 0;
+		int run = 0;
+		setup(6, 4, 500 + m);
+		ride(1, 0, 1800);
+		ride(9, 1800, 2600);
+		load_shift = -7.0;
+		ride(0.2, 2600, 2600);
+		int last = 0, hold = 0;
+		for (int i = 0;i < 2 * FS;i++) {
+			th += 2600 / 60.0 * TURN * DT;
+			int h = hall(th);
+			if (i % (int)(0.1 * FS) == 0) hold = 1;
+			if (hold == 1 && h != last) hold = 2 + h;		// This state is never seen
+			if (hold >= 2 && h != hold - 2 && h != last) hold = 0;
+			if (hold < 2) last = h;
+			hall_speed_update(&s, last, table, DT, can_learn);
+			v = (2600 - ERPM(s.speed)) / 2600 * 100;
+			run = i > 0.05 * FS && v > 15 ? run + 1 : 0;
+			if (run / FS * 1000 > low_ms) low_ms = run / FS * 1000;
+		}
+	}
+	load_shift = 0;
+	check("50 motors, missed step every 0.1 s: longest dip over 15 %, ms", low_ms < 5, low_ms);
+
+	// Step sizes stay as they are when learning is off
+	setup(8, 0, 7);
+	ride(1, 0, 1800);
+	ride(8, 1800, 1800);
+	float w0 = s.width[0], sc = s.scatter;
+	can_learn = false;
+	load_shift = -7.0;
+	ride(4, 1800, 1500);
+	load_shift = 0;
+	can_learn = true;
+	check("no learning while braking", s.width[0] == w0 && s.scatter == sc && s.ready, 0);
+
 	// Bad table
 	uint8_t bad[8] = {255, 255, 91, 126, 27, 197, 57, 255};
 	hall_speed_reset(&s);
-	for (int i = 0;i < FS;i++) { th += 0.01; hall_speed_update(&s, hall(th), bad, DT); }
+	for (int i = 0;i < FS;i++) { th += 0.01; hall_speed_update(&s, hall(th), bad, DT, can_learn); }
 	check("incomplete Hall table: off", !s.table_ok && !s.ready && s.speed == 0, 0);
 
 	// Single wrong readings
@@ -194,7 +234,7 @@ int main(void) {
 	double mn = 1e9;
 	for (int i = 0;i < 20 * FS;i++) {
 		th += 1800 / 60.0 * TURN * DT;
-		hall_speed_update(&s, rand() % 100 == 0 ? rand() % 8 : hall(th), table, DT);
+		hall_speed_update(&s, rand() % 100 == 0 ? rand() % 8 : hall(th), table, DT, can_learn);
 		if (ERPM(s.speed) > mx) mx = ERPM(s.speed);
 		if (ERPM(s.speed) < mn) mn = ERPM(s.speed);
 	}

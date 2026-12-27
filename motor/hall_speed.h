@@ -33,7 +33,8 @@
 
 #define HALL_SPEED_HIST			8
 // 2: speed is always measured over at least half an electrical turn
-#define HALL_SPEED_VERSION		2
+// 3: one missed step no longer restarts the measurement. No learning while braking
+#define HALL_SPEED_VERSION		3
 
 typedef struct {
 	// Order of the Hall states around the electrical turn
@@ -56,6 +57,7 @@ typedef struct {
 	float t_hist[HALL_SPEED_HIST];	// [s] Complete steps, newest first
 	uint8_t sec_hist[HALL_SPEED_HIST];
 	int hist_len;				// Consecutive complete steps in the same direction
+	int no_learn;				// Steps left to ignore for learning after a missed one
 	uint32_t skips;				// Steps that jumped over a sector
 
 	// Output
@@ -63,6 +65,6 @@ typedef struct {
 } hall_speed_state;
 
 void hall_speed_reset(hall_speed_state *s);
-void hall_speed_update(hall_speed_state *s, int hall_val, const uint8_t *hall_table, float dt);
+void hall_speed_update(hall_speed_state *s, int hall_val, const uint8_t *hall_table, float dt, bool can_learn);
 
 #endif /* HALL_SPEED_H_ */

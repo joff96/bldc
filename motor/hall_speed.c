@@ -115,6 +115,18 @@ void hall_speed_reset(hall_speed_state *s) {
 	s->pending = -1;
 }
 
+static void push_step(hall_speed_state *s, int sector, float time) {
+	for (int i = HALL_SPEED_HIST - 1;i > 0;i--) {
+		s->t_hist[i] = s->t_hist[i - 1];
+		s->sec_hist[i] = s->sec_hist[i - 1];
+	}
+	s->t_hist[0] = time;
+	s->sec_hist[0] = sector;
+	if (s->hist_len < HALL_SPEED_HIST) {
+		s->hist_len++;
+	}
+}
+
 /*
  * Compare one step with the full electrical turn centered on it. The first and last of
  * the seven steps are the same sector, so half of each makes exactly one turn. As the
@@ -179,8 +191,11 @@ static void learn(hall_speed_state *s) {
  *
  * @param dt
  * Time since the last call in seconds.
+ *
+ * @param can_learn
+ * False keeps the step sizes as they are, for when the wheel may be sliding.
  */
-void hall_speed_update(hall_speed_state *s, int hall_val, const uint8_t *hall_table, float dt) {
+void hall_speed_update(hall_speed_state *s, int hall_val, const uint8_t *hall_table, float dt, bool can_learn) {
 	if (memcmp(s->table, hall_table, sizeof(s->table)) != 0) {
 		load_table(s, hall_table);
 	}
@@ -209,8 +224,14 @@ void hall_speed_update(hall_speed_state *s, int hall_val, const uint8_t *hall_ta
 		int step = s->sector < 0 ? 0 : wrap6(sec - s->sector);
 		int dir = step == 1 ? 1 : (step == 5 ? -1 : 0);
 
+		// One missed step in the direction it was already turning
+		bool missed = s->hist_len > 0 && ((step == 2 && s->dir == 1) || (step == 4 && s->dir == -1));
+		if (missed) {
+			dir = s->dir;
+		}
+
 		if (dir == 0) {
-			// First reading, or one or more sectors were missed. Keep the speed and start over.
+			// First reading, or several sectors were missed. Keep the speed and start over.
 			if (s->sector >= 0) {
 				s->skips++;
 			}
@@ -223,17 +244,22 @@ void hall_speed_update(hall_speed_state *s, int hall_val, const uint8_t *hall_ta
 			s->hist_len = 0;
 			s->speed = 0.0f;
 		} else {
-			for (int i = HALL_SPEED_HIST - 1;i > 0;i--) {
-				s->t_hist[i] = s->t_hist[i - 1];
-				s->sec_hist[i] = s->sec_hist[i - 1];
+			if (missed) {
+				// The time covers two steps. Share it by their sizes, so the measurement goes on
+				int mid = wrap6(s->sector + dir);
+				float t_first = s->t_now * s->width[s->sector] / (s->width[s->sector] + s->width[mid]);
+				push_step(s, s->sector, t_first);
+				push_step(s, mid, s->t_now - t_first);
+				s->no_learn = HALL_SPEED_HIST;
+				s->skips++;
+			} else {
+				push_step(s, s->sector, s->t_now);
+				if (s->no_learn > 0) {
+					s->no_learn--;
+				} else if (can_learn) {
+					learn(s);
+				}
 			}
-			s->t_hist[0] = s->t_now;
-			s->sec_hist[0] = s->sector;
-			if (s->hist_len < HALL_SPEED_HIST) {
-				s->hist_len++;
-			}
-
-			learn(s);
 
 			float ang = 0.0f;
 			float time = 0.0f;

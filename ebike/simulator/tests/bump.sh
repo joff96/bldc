@@ -1,0 +1,3 @@
+cd /home/claude/bldc/lispBM/lispBM/repl
+for f in $*; do for p in "0.45 0.06" "0.3 0.05" "0.2 0.1" "0.1 0.1" "0.1 0.2"; do set -- $p; echo -n "$f mu$1 $2s: "
+bash /tmp/simt/run7.sh bp /tmp/simt/c/$f.lisp "(def tend 6.0)(def as 0.0)(def mn 1.0)(pset 6 6.0)(pset 7 2.0)(pset 9 12.0)(pset 0 9.0)(defun scenario () {(if (> tm 0.5) (setq bin 1.0)) (pset 4 (if (and (> tm 1.4) (< tm (+ 1.4 $2))) $1 0.8)) (if (and (> tm 1.4) (< tm 3.4)) {(setq as (- as (* loop-s icmd))) (var q (/ (pget 4) (pget 0))) (if (< q mn) (setq mn q))}) (if (> tm 5.99) (print (list \"C\" \"slips\" slips \"avgA\" (/ as 2.0) \"low\" mn)))})" 2>&1 | grep '^("C"'; done; done

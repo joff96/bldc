@@ -2264,6 +2264,50 @@ static lbm_value ext_get_rpm_hall(lbm_value *args, lbm_uint argn) {
 	return lbm_enc_float(mc_interface_get_configuration()->m_invert_direction ? -erpm : erpm);
 }
 
+// Two speeds for comparing in the realtime log, see lispif_get_log_speeds
+static volatile float m_log_speed_a = 0.0;
+static volatile float m_log_speed_b = 0.0;
+static volatile float m_log_speed_gap = 0.0;
+static volatile systime_t m_log_speed_time = 0;
+static volatile bool m_log_speed_used = false;
+
+// (log-speeds a b) Shows two speeds and their largest difference in the realtime log
+static lbm_value ext_log_speeds(lbm_value *args, lbm_uint argn) {
+	LBM_CHECK_ARGN_NUMBER(2);
+	float a = lbm_dec_as_float(args[0]);
+	float b = lbm_dec_as_float(args[1]);
+	chSysLock();
+	m_log_speed_a = a;
+	m_log_speed_b = b;
+	if (fabsf(b - a) > fabsf(m_log_speed_gap)) {
+		m_log_speed_gap = b - a;
+	}
+	m_log_speed_time = chVTGetSystemTimeX();
+	m_log_speed_used = true;
+	chSysUnlock();
+	return ENC_SYM_TRUE;
+}
+
+/**
+ * Get the speeds last given to (log-speeds a b).
+ *
+ * @param gap
+ * Largest b - a since the last call.
+ *
+ * @return
+ * False if the script has not set them for half a second.
+ */
+bool lispif_get_log_speeds(float *a, float *b, float *gap) {
+	chSysLock();
+	bool ok = m_log_speed_used && ST2MS(chVTTimeElapsedSinceX(m_log_speed_time)) < 500;
+	*a = m_log_speed_a;
+	*b = m_log_speed_b;
+	*gap = m_log_speed_gap;
+	m_log_speed_gap = 0.0;
+	chSysUnlock();
+	return ok;
+}
+
 // (w0 w1 w2 w3 w4 w5 scatter samples skips)
 static lbm_value ext_get_hall_steps(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
@@ -6620,6 +6664,7 @@ void lispif_load_vesc_extensions(bool main_found) {
 		lbm_add_extension("get-rpm-faster", ext_get_rpm_faster);
 		lbm_add_extension("get-rpm-hall", ext_get_rpm_hall);
 		lbm_add_extension("get-hall-steps", ext_get_hall_steps);
+		lbm_add_extension("log-speeds", ext_log_speeds);
 		lbm_add_extension("get-rpm-set", ext_get_rpm_set);
 		lbm_add_extension("get-pos", ext_get_pos);
 		lbm_add_extension("get-temp-fet", ext_get_temp_fet);

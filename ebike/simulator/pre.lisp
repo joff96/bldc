@@ -28,3 +28,4 @@
  (scenario)})
 (defun get-rpm-fast () (pget 6))
 (defun get-rpm-cfw () (pget 8))
+(defun log-speeds (a b) t)

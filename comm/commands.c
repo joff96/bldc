@@ -455,10 +455,20 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			send_buffer[ind++] = current_controller_id;
 		}
 		if (mask & ((uint32_t)1 << 18)) {
+#ifdef USE_LISPBM
+			float log_a, log_b, log_gap;
+#endif
 			if (mc_interface_get_motor_thread() == 2) {
 				buffer_append_float16(send_buffer, NTC_TEMP_MOS1_M2(), 1e1, &ind);
 				buffer_append_float16(send_buffer, NTC_TEMP_MOS2_M2(), 1e1, &ind);
 				buffer_append_float16(send_buffer, NTC_TEMP_MOS3_M2(), 1e1, &ind);
+#ifdef USE_LISPBM
+			} else if (lispif_get_log_speeds(&log_a, &log_b, &log_gap)) {
+				// Shown as temperatures so that every app logs them. Value x 10 = ERPM
+				buffer_append_float16(send_buffer, log_a * 0.1, 1e1, &ind);
+				buffer_append_float16(send_buffer, log_b * 0.1, 1e1, &ind);
+				buffer_append_float16(send_buffer, log_gap * 0.1, 1e1, &ind);
+#endif
 			} else {
 				buffer_append_float16(send_buffer, NTC_TEMP_MOS1(), 1e1, &ind);
 				buffer_append_float16(send_buffer, NTC_TEMP_MOS2(), 1e1, &ind);

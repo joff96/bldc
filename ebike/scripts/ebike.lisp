@@ -1,4 +1,4 @@
-; ebike_v17.lisp - throttle, coasting, braking to a stop, odometer save
+; ebike_v18.lisp - throttle, coasting, braking to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -49,13 +49,15 @@
 ; t = spot slip with the corrected Hall speed (needs ebike firmware 2),
 ; nil = with the averaged speed, like v8 to v15.
 (def use-hall t)
-(def hall-share 0.12)    ; Like slip-share and slip-erpm, for the corrected speed
-(def hall-erpm 150.0)
+(def hall-share 0.16)    ; Like slip-share and slip-erpm, for the corrected speed
+(def hall-erpm 110.0)
 (def hall-scatter 10.0)   ; Degrees. Magnets less even than this: stay with v8
 (def slip-max-s 0.3)     ; Longest cut for one slip
 (def slip-share 0.15)    ; Wheel this much slower than the bike = sliding
 (def slip-erpm 250.0)    ; Plus this margin. Raise both if it cuts on dry road
 (def regrip-share 0.45)   ; Come back at this share of the force that slipped
+(def small-share 0.6)    ; Same, after a small slip: the wheel slowed by less than
+(def small-slip 0.25)    ; this part. Deeper slips come back at regrip-share
 (def grip-min 0.25)      ; Never limit the brake below this share of full
 (def grip-build-s 2.5)   ; Seconds to build from nothing to full again
 ; Steep hills: if the bike speeds up while braking after a slip, bring the
@@ -98,6 +100,7 @@
 (def v-ref 0.0)          ; Estimated bike speed, ignoring wheel slip
 (def slipping nil)
 ; Needs ebike firmware 2. Earlier ones read false dips under hard braking.
+(def has-log (eq (first (trap (log-speeds 0.0 0.0))) 'exit-ok)) ; Firmware 3
 (def has-hall (and (eq (first (trap (get-rpm-hall))) 'exit-ok)
         (> (length (get-hall-steps)) 9)))
 (def hall-t (systime))
@@ -119,6 +122,8 @@
 (def hist-i 0)
 (def cyc-avg 0.0)
 (def cyc-v 0.0)          ; Wheel speed used to spot slip
+(def slip-g 1.0)         ; Brake share in use when the slip began
+(def slip-low 1.0)       ; Lowest wheel speed in this slip, as a share of the bike
 (def spin 0.0)           ; Smoothed wheel acceleration, ERPM per second
 (def ra-last 0.0)
 (def grip 1.0)           ; Brake limit after a slip, climbs back to 1
@@ -133,6 +138,8 @@
 (defun clamp (x lo hi)
     (if (< x lo) lo (if (> x hi) hi x)))
 
+(defun near (x to k) (+ x (* k (- to x)))) ; Moves x part of the way
+
 ; Throttle minus brake, each side with its own dead start
 (defun net-lever (thr brk) {
         (var p (- thr brk))
@@ -145,9 +152,11 @@
 
 ; ---------------- Drive ----------------
 
+(defun emf (erpm) (* motor-flux erpm 0.10472)) ; Motor voltage at this speed
+
 ; Motor current that draws the target battery current at this speed
 (defun available-a () {
-        (var bemf (* motor-flux rpm-f 0.10472))
+        (var bemf (emf rpm-f))
         (var p (/ (* vin-f drive-batt-a) 1.5))
         (var i (/ (- (sqrt (+ (* bemf bemf) (* 4.0 motor-r p))) bemf)
                 (* 2.0 motor-r)))
@@ -165,9 +174,8 @@
         (var i (get-current))
         (if (and (> i 25.0) (> drive-a 25.0) (> rpm-f 1000.0)) {
                 (var r (/ (- (/ (* (get-current-in) (get-vin)) (* 1.5 i))
-                        (* motor-flux rpm-f 0.10472)) i))
-                (setq motor-r (+ motor-r (* (/ dt 3.0)
-                        (- (clamp r motor-r0 (* 2.5 motor-r0)) motor-r))))
+                        (emf rpm-f)) i))
+                (setq motor-r (near motor-r (clamp r motor-r0 (* 2.5 motor-r0)) (/ dt 3.0)))
         })
 })
 
@@ -189,10 +197,9 @@
             (setq want (* (available-a)
                     (+ (* net (- 1.0 drive-soft)) (* drive-soft net net)))))
         (var idle (coast-current brk))
-        (if (< want idle) (setq want idle))
-        (var up (+ drive-a (* top (/ dt drive-ramp-s))))
-        (var down (- drive-a (* top (/ dt drive-fall-s))))
-        (setq drive-a (clamp want down up))
+        (setq drive-a (clamp (if (< want idle) idle want)
+            (- drive-a (* top (/ dt drive-fall-s)))
+            (+ drive-a (* top (/ dt drive-ramp-s)))))
         (app-disable-output 200)
         (if (> drive-a 0.0)
             (set-current drive-a 0.1)
@@ -206,7 +213,7 @@
         (if (> m brake-max-a) (setq m brake-max-a))
         ; Motor current that charges the battery with brake-batt-a at this
         ; speed. Only matters at high speed, lower down it never gets there.
-        (var bemf (* motor-flux (abs rpm-s) 0.10472))
+        (var bemf (emf (abs rpm-s)))
         (var d (- (* bemf bemf) (* 4.0 motor-r (/ (* vin-f brake-batt-a) 1.5))))
         (if (> d 0.0) {
                 (var i (/ (- bemf (sqrt d)) (* 2.0 motor-r)))
@@ -224,7 +231,6 @@
         })
         (if (and (= hill-st 2) (> (secs-since hill-t) 0.37)) {
                 (if (> cyc-v (+ hill-v hill-rise)) (setq hill t))
-                (if (< cyc-v (- hill-v hill-rise)) (setq hill nil))
                 (setq hill-st 0)
         })
 })
@@ -258,10 +264,14 @@
                 (- top) top))
 })
 
+; Brake limit climbs back, s = seconds from nothing to full
+(defun regrow (dt s) (setq grip (clamp (+ grip (/ dt s)) grip-min 1.0)))
+
 (defun start-slip () {
         (setq hill-st 0)
-        (setq grip (* (if hill hill-share regrip-share) (if (< env grip) env grip)))
-        (if (< grip grip-min) (setq grip grip-min))
+        (setq slip-g (if (< env grip) env grip))
+        (setq slip-low 1.0)
+        (setq grip (* slip-g regrip-share)) ; Kept if the lever is let go mid-slip
         (setq slipping t)
         (setq slips (+ slips 1))
         (setq t-slip (systime))
@@ -289,8 +299,8 @@
         (var h (if has-hall (get-rpm-hall) nil))
         (setq hall-on (and use-hall hall-fit h))
         (if h (hall-check (abs h) dt))
-        (if hall-on (setq cyc-v (abs h)))
-        (if hall-on h (get-rpm-fast))
+        (if has-log (log-speeds (if h (abs h) 0.0) cyc-avg)) ; For the ride log
+        (if hall-on { (setq cyc-v (abs h)) h } (get-rpm-fast))
 })
 
 ; Counts how often the corrected speed looks like a slip. While not braking
@@ -299,17 +309,13 @@
         (setq h-ref (- h-ref (* max-decel dt)))
         (if (< h-ref v) (setq h-ref v))
         ; How close it comes to a release while the wheel grips
-        (if (and braking (> h-ref 700.0)) {
-                (var d (/ (- h-ref v) (+ (* hall-share h-ref) hall-erpm)))
-                (if (> d dip) (setq dip d))
-        })
-        (var low (and (> h-ref 700.0)
-                (< v (- (* (- 1.0 hall-share) h-ref) hall-erpm))))
+        (var d (if (> h-ref 700.0)
+                (/ (- h-ref v) (+ (* hall-share h-ref) hall-erpm)) 0.0))
+        (if (and braking (> d dip)) (setq dip d))
+        (var low (> d 1.0))
         (if (and low (not h-low) (> (secs-since hall-t) 0.4)) { ; One skid counts once
                 (setq hall-t (systime))
-                (if braking
-                    (setq h-brake (+ h-brake 1))
-                    (setq h-alarms (+ h-alarms 1)))
+                (if braking (setq h-brake (+ h-brake 1)) (setq h-alarms (+ h-alarms 1)))
         })
         (if (> (secs-since dip-t) 0.5) {
                 (if (and (> (secs-since t-slip) 1.0) (> dip dip-max)) (setq dip-max dip))
@@ -333,27 +339,30 @@
 
 (defun check-slip (r slow dt) {
         (var ra (abs r))
-        (setq spin (+ spin (* 0.5 (- (/ (- ra ra-last) dt) spin))))
+        (setq spin (near spin (/ (- ra ra-last) dt) 0.5))
         (setq ra-last ra)
         (setq v-ref (- v-ref (* (if slipping slide-decel max-decel) dt)))
         (if (< v-ref cyc-v) (setq v-ref cyc-v))
 
-        (if (not slipping) (setq grip (+ grip (/ dt
-                (if (< (abs slow) 300.0) grip-hold-s (if hill hill-build-s grip-build-s))))))
-        (if (> grip 1.0) (setq grip 1.0))
+        (if (not slipping) (regrow dt
+                (if (< (abs slow) 300.0) grip-hold-s (if hill hill-build-s grip-build-s))))
 
-        (if slipping
+        (if slipping {
+            (var q (/ cyc-v (+ v-ref 1.0)))
+            (if (< q slip-low) (setq slip-low q))
             (if (or (> (secs-since t-slip) slip-max-s)
                     ; Rolling again: it has stopped speeding up
                     (and (> (secs-since t-slip) 0.03)
                          (> ra (* 0.5 v-ref))
                          (< spin 9000.0))) {
                     (setq slipping nil)
+                    (setq grip (* slip-g (if hill hill-share
+                        (if (> slip-low (- 1.0 small-slip)) small-share regrip-share))))
                     (setq hill-st 1)
                     (setq hill-t (systime))
                     (setq v-ref cyc-v)
                     (setq v-est r)
-            })
+            })}
             (if (or (and abs-on (> v-ref 700.0)
                          (< cyc-v (- (* (- 1.0 (if hall-on hall-share slip-share)) v-ref)
                              (if hall-on hall-erpm slip-erpm))))
@@ -383,9 +392,8 @@
                 {
                     (var want (clamp (+ load-a (* stop-gain v-est))
                         (- lim) lim))
-                    (setq brake-a (clamp (+ brake-a
-                        (* (clamp (/ dt smooth-s) 0.0 1.0) (- want brake-a)))
-                        (- lim) lim))
+                    (setq brake-a (clamp (near brake-a want
+                        (clamp (/ dt smooth-s) 0.0 1.0)) (- lim) lim))
                 }))
         (app-disable-output 200)
         (set-current (- brake-a) 0.1)
@@ -425,7 +433,7 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "ebike_v17 running")
+(print "ebike_v18 running")
 (if (or (< (conf-get 'l-current-max) brake-max-a)
         (< (abs (conf-get 'l-current-min)) brake-max-a))
     (print "NOTE: a VESC motor current limit is below brake-max-a"))
@@ -433,12 +441,12 @@
 (loopwhile t {
         (var thr (get-adc-decoded 0))
         (var brk (get-adc-decoded 1))
-        (setq rpm-s (+ rpm-s (* 0.1 (- (get-rpm) rpm-s))))
+        (setq rpm-s (near rpm-s (get-rpm) 0.1))
         (var dt (clamp (secs-since t-last) 0.002 0.05))
         (setq t-last (systime))
-        (setq rpm-f (+ rpm-f (* 0.1 (- (abs rpm-s) rpm-f))))
-        (setq vin-f (+ vin-f (* 0.0025 (- (get-vin) vin-f))))
-        (setq loop-dt (+ loop-dt (* 0.05 (- dt loop-dt))))
+        (setq rpm-f (near rpm-f (abs rpm-s) 0.1))
+        (setq vin-f (near vin-f (get-vin) 0.0025))
+        (setq loop-dt (near loop-dt dt 0.05))
         (hall-average loop-dt)
         (setq wheel-v (hall-speed dt))
         (var net (net-lever thr brk))
@@ -446,8 +454,7 @@
             (brake-step net dt)
             {
                 (setq braking nil)
-                (setq grip (+ grip (/ dt grip-memory-s)))
-                (if (> grip 1.0) (setq grip 1.0))
+                (regrow dt grip-memory-s)
                 (drive-step net thr brk dt)
         })
         (odo-step thr brk)

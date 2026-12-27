@@ -2906,7 +2906,16 @@ static int read_hall_and_speed(motor_all_state_t *motor_now, mc_configuration *c
 	int hall = utils_read_hall(motor_now != &m_motor_1, conf_now->m_hall_extra_samples);
 
 	if (motor_now == &m_motor_1) {
-		hall_speed_update(&m_hall_speed, hall, conf_now->foc_hall_table, dt);
+		// The wheel may slide while braking, so the step sizes are not refined then or shortly after
+		static float t_brake = 0.0;
+		if (motor_now->m_motor_state.iq_filter * motor_now->m_speed_est_fast < 0.0 &&
+				fabsf(motor_now->m_motor_state.iq_filter) > 5.0) {
+			t_brake = 0.5;
+		} else if (t_brake > 0.0) {
+			t_brake -= dt;
+		}
+
+		hall_speed_update(&m_hall_speed, hall, conf_now->foc_hall_table, dt, t_brake <= 0.0);
 	}
 
 	return hall;

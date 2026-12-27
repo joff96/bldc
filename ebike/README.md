@@ -34,10 +34,25 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
 - Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
 - Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
 
-## scripts/ebike_v17.lisp (latest, not yet ridden)
+## Firmware 3 and scripts/ebike_v18.lisp (latest, not yet ridden)
+- Firmware 3: Hall steps are not learned while braking or for 0.5 s after, so a skid cannot spoil them. One missed step no longer
+  restarts the measurement (longest false dip 14 ms -> 3.5 ms in tests/hall_speed). New (log-speeds a b): shows two speeds and
+  their largest gap in the realtime log as temp_mos_1, 2 and 3 (x 10 = ERPM). Read it with analysis/compare_speeds.py.
+- v18 also runs on firmware 2, without the logging. It feeds the Hall speed and the averaged speed to the log every 5 ms.
+- Release point now 16 % + 110 ERPM (was 12 % + 150): 18 % at 30 km/h (was 15), 26 % at 6 (was 27). Simulated: sliding unchanged.
+- Small slip (wheel slowed less than 25 %): brake returns at 60 % instead of 45 %. 0.7 stopped shorter but slid more, not used.
+- Hill mode stays on until the lever is released.
+- Easing the brake below 10 km/h was tried and dropped: near-lock time doubled in two of seven simulated surfaces.
+- Simulated accuracy, Hall against averaged: Hall sees a lock-up 10-20 ms sooner at every speed and is as accurate or better below
+  about 18 km/h. Above about 25 km/h it is noisier (4-5 % against 0.4-2 %). Both use the same three sensors, and neither knows the
+  speed of the bike.
+- Unknown: what caused 0, 1, 3 and 2 Hall triggers while not braking on the A/B rides of 27 Dec. They leave no mark in the 11 Hz
+  log. Look for them in temp_mos_3.
+- 27 Dec A/B, v17: wheel slowed by about 14 % (Hall) against 20 % (averaged), 4 skids each, too few to prove anything.
+
+## scripts/ebike_v17.lisp (ridden 27 Dec, no lock-ups. Fallback for v18)
 - v16 with hall-scatter 10 instead of 3. Loose ground raised the scatter to 4.0, which made v16 fall back to the averaged
   method without saying so. The report now shows the method really in use at the last brake pull.
-- Still to do: keep hill mode on for the whole brake pull, stop learning Hall steps while the wheel slides.
 
 ## scripts/ebike_v16.lisp (ridden 27 Dec, no false releases on normal road, caught a real skid)
 - v15 ride 1 (27 Dec 12:11, firmware 2, use-hall nil): about 16 s of hard braking on the usual street, 0 releases and the
