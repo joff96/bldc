@@ -34,7 +34,13 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
 - Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
 - Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
 
-## scripts/ebike_v15.lisp (latest, not yet ridden, use with firmware 2)
+## scripts/ebike_v16.lisp (latest, use-hall t by default, not yet ridden)
+- v15 ride 1 (27 Dec 12:11, firmware 2, use-hall nil): about 16 s of hard braking on the usual street, 0 releases and the
+  Hall speed would not have released once. Firmware 1 counted 33 and 32 on similar rides.
+- "worst dip" in v15 (13 %) was a poor test: the release point is 12 % plus 150 ERPM, so 15 % at 30 km/h and 27 % at 6.
+  v16 reports how close it came to releasing instead, 100 % = release. Simulated: 36 to 65 % on dry road.
+
+## scripts/ebike_v15.lisp (ridden 27 Dec, good. Known good version)
 - v11 braking plus the Hall check of v14. v14 stopped with out_of_memory soon after starting: the controller has 2750 LispBM
   cells, v14 needs nearly all of them and v13 has only about 200-300 spare. v15 has at least 500 spare, like v11.
 - Run simulator/tests/memory.sh on every new script. It must pass at 2250. The normal simulator has 40000 cells and hides this.
