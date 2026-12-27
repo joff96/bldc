@@ -34,7 +34,19 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
 - Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
 - Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
 
-## Firmware 3 and scripts/ebike_v18.lisp (latest, not yet ridden)
+## scripts/ebike_v19.lisp (latest, not yet ridden). Needs firmware 2 or 3
+- Hill mode rewritten. v18 compared two speeds once after a slip and missed a real 10-13 % descent. v19 measures the pull of the
+  hill in motor amps every 0.3 s of braking: current used, minus what the slowing accounts for. Over 40 A = hill, under 20 A = flat
+  again. A reading above 80 A must come twice, as a wheel that regrips looks the same.
+- Checked on ride logs (27 Dec): 65-69 A on that descent, under 25 A on three flat stops from 46-48 km/h.
+- After a slip with no other in the second before, the brake climbs quickly (0.8 s from nothing to full) to 70 % of the force that
+  slipped, then at the usual rate. Without the one second rule, wheel lock on slick ground doubled.
+- Simulated descent, 12 % for 32 m from 37 km/h with two short slips: stops in 51.0 m (v18 54.8), 32.0 km/h at the bottom (35.1).
+  Flat: 30.8 m (32.1). Slick ground: same as v18. Slick hill: no gain, 1-2 m longer.
+- hall-report: first line now has "hills", the times a hill was found. The "would release" and "not braking" counts are gone, to
+  save memory.
+
+## Firmware 3 and scripts/ebike_v18.lisp (ridden 27 Dec: three stops from 46-48 km/h at 90 A with no release. Fallback for v19)
 - Firmware 3: Hall steps are not learned while braking or for 0.5 s after, so a skid cannot spoil them. One missed step no longer
   restarts the measurement (longest false dip 14 ms -> 3.5 ms in tests/hall_speed). New (log-speeds a b): shows two speeds and
   their largest gap in the realtime log as temp_mos_1, 2 and 3 (x 10 = ERPM). Read it with analysis/compare_speeds.py.

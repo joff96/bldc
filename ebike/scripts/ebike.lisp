@@ -1,4 +1,4 @@
-; ebike_v18.lisp - throttle, coasting, braking to a stop, odometer save
+; ebike_v19.lisp - throttle, coasting, braking to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -60,11 +60,16 @@
 (def small-slip 0.25)    ; this part. Deeper slips come back at regrip-share
 (def grip-min 0.25)      ; Never limit the brake below this share of full
 (def grip-build-s 2.5)   ; Seconds to build from nothing to full again
-; Steep hills: if the bike speeds up while braking after a slip, bring the
-; brake back harder for the rest of that brake pull.
-(def hill-share 0.75)    ; Instead of regrip-share
-(def hill-build-s 1.0)   ; Instead of grip-build-s
-(def hill-rise 90.0)     ; ERPM gained in 0.25 s that counts as speeding up
+; After a slip the brake first climbs quickly to this share of the force that
+; slipped, then carries on at grip-build-s to feel for more grip.
+(def near-share 0.7)
+(def near-s 0.8)         ; Seconds from nothing to full for that first climb
+(def near-gap-s 1.0)     ; Only if the slip before was longer ago, so not on slick ground
+; Steep hills: while braking, the slowing is compared with what the motor
+; current should give. The missing part is the pull of the hill, in amps.
+(def hill-a 40.0)        ; More than this = hill, less than half = flat again
+(def hill-share 0.75)    ; On a hill, instead of regrip-share
+(def hill-build-s 1.0)   ; On a hill, instead of grip-build-s
 (def grip-hold-s 0.8)    ; Same, once nearly stopped, so it holds on a hill
 (def grip-memory-s 6.0)  ; Same, between brake pulls, so it remembers slick ground
 (def max-decel 5000.0)   ; ERPM per second. A bike cannot slow faster
@@ -89,9 +94,11 @@
 (def motor-r0 (* 0.001 (conf-get 'foc-motor-r)))          ; Stored in mOhm
 (def motor-r (* 1.3 motor-r0))
 (def hill nil)
-(def hill-v 0.0)
-(def hill-t (systime))
-(def hill-st 0)          ; 0 idle, 1 waiting for a base speed, 2 comparing
+(def hills 0)            ; Times a steep hill was found
+(def hill-v 0.0)         ; Speed when this measurement began
+(def hill-as 0.0)        ; Amp seconds of braking since then
+(def hill-p 0.0)         ; Pull measured last time
+(def hill-n -1.0)        ; Seconds measured, negative = waiting
 (def motor-flux (* 0.001 (conf-get 'foc-motor-flux-linkage))) ; In mWb
 (def rpm-s 0.0)          ; Lightly smoothed speed
 (def v-est 0.0)          ; Estimated speed, smooth even at a crawl
@@ -103,16 +110,12 @@
 (def has-log (eq (first (trap (log-speeds 0.0 0.0))) 'exit-ok)) ; Firmware 3
 (def has-hall (and (eq (first (trap (get-rpm-hall))) 'exit-ok)
         (> (length (get-hall-steps)) 9)))
-(def hall-t (systime))
 (def dip 0.0)            ; Closest to a release in this 0.5 s, 1 = releases
 (def dip-max 0.0)        ; Same for all braking without a slip
 (def dip-t (systime))
 (def hall-fit nil)       ; Steps learned and even enough, checked at each brake pull
 (def hall-on nil)        ; Corrected speed in use right now
 (def h-ref 0.0)          ; Check: bike speed as the corrected speed sees it
-(def h-low nil)
-(def h-alarms 0)         ; Check: slips it would have seen while not braking
-(def h-brake 0)          ; Check: same while braking
 (def h-time 0.0)         ; Check: seconds measured while not braking
 (def h-shown 0.0)
 (def wheel-v 0.0)        ; Fast wheel speed, signed
@@ -123,6 +126,7 @@
 (def cyc-avg 0.0)
 (def cyc-v 0.0)          ; Wheel speed used to spot slip
 (def slip-g 1.0)         ; Brake share in use when the slip began
+(def near-g 0.0)         ; Brake share the quick climb ends at
 (def slip-low 1.0)       ; Lowest wheel speed in this slip, as a share of the bike
 (def spin 0.0)           ; Smoothed wheel acceleration, ERPM per second
 (def ra-last 0.0)
@@ -222,22 +226,33 @@
         m
 })
 
-; After a slip: take the speed once the average has settled, look again 0.25 s
-; later. Faster now means the hill is winning.
-(defun check-hill () {
-        (if (and (= hill-st 1) (> (secs-since hill-t) 0.12)) {
-                (setq hill-v cyc-v)
-                (setq hill-st 2)
+; Pull of the hill over 0.3 s. Waits 0.25 s after a slip, as the smoothed speed
+; needs that long to catch up.
+(defun check-hill (r dt) {
+        (if (or slipping (< r low-erpm)) (setq hill-n -0.25) (setq hill-n (+ hill-n dt)))
+        (if (< hill-n (* 1.5 dt)) {
+                (setq hill-v r)
+                (setq hill-as 0.0)
         })
-        (if (and (= hill-st 2) (> (secs-since hill-t) 0.37)) {
-                (if (> cyc-v (+ hill-v hill-rise)) (setq hill t))
-                (setq hill-st 0)
+        (setq hill-as (+ hill-as (* dt brake-a)))
+        (if (> hill-n 0.3) {
+                (var pull (/ (- hill-as (/ (- hill-v r) erpm-per-as)) hill-n))
+                ; A wheel that regrips also speeds up. Above 80 A: believe it the
+                ; second time only
+                (if hill
+                    (if (< pull (* 0.5 hill-a)) (setq hill nil))
+                    (if (> (if (< pull 80.0) pull hill-p) hill-a) {
+                        (setq hill t)
+                        (setq hills (+ hills 1))
+                    }))
+                (setq hill-p pull)
+                (setq hill-n 0.0)
         })
 })
 
 (defun start-braking () {
         (setq hill nil)
-        (setq hill-st 0)
+        (setq hill-n 0.0)
         (setq braking t)
         (setq hall-fit (and has-hall (get-rpm-hall)
                 (< (ix (get-hall-steps) 6) hall-scatter)))
@@ -268,8 +283,8 @@
 (defun regrow (dt s) (setq grip (clamp (+ grip (/ dt s)) grip-min 1.0)))
 
 (defun start-slip () {
-        (setq hill-st 0)
-        (setq slip-g (if (< env grip) env grip))
+        (setq slip-g (clamp env 0.0 grip))
+        (setq near-g (if (> (secs-since t-slip) near-gap-s) (* near-share slip-g) 0.0))
         (setq slip-low 1.0)
         (setq grip (* slip-g regrip-share)) ; Kept if the lever is let go mid-slip
         (setq slipping t)
@@ -303,36 +318,26 @@
         (if hall-on { (setq cyc-v (abs h)) h } (get-rpm-fast))
 })
 
-; Counts how often the corrected speed looks like a slip. While not braking
-; the count should stay at zero on a smooth road.
+; How close the corrected speed comes to a release while the wheel grips
 (defun hall-check (v dt) {
         (setq h-ref (- h-ref (* max-decel dt)))
         (if (< h-ref v) (setq h-ref v))
-        ; How close it comes to a release while the wheel grips
         (var d (if (> h-ref 700.0)
                 (/ (- h-ref v) (+ (* hall-share h-ref) hall-erpm)) 0.0))
         (if (and braking (> d dip)) (setq dip d))
-        (var low (> d 1.0))
-        (if (and low (not h-low) (> (secs-since hall-t) 0.4)) { ; One skid counts once
-                (setq hall-t (systime))
-                (if braking (setq h-brake (+ h-brake 1)) (setq h-alarms (+ h-alarms 1)))
-        })
         (if (> (secs-since dip-t) 0.5) {
                 (if (and (> (secs-since t-slip) 1.0) (> dip dip-max)) (setq dip-max dip))
                 (setq dip 0.0)
                 (setq dip-t (systime))
         })
-        (if low (setq h-ref v))
-        (setq h-low low)
+        (if (> d 1.0) (setq h-ref v))
         (if (and (not braking) (> v 700.0)) (setq h-time (+ h-time dt)))
 })
 
 ; Totals since power-on, printed at each stop
 (defun hall-report () {
         (setq h-shown h-time)
-        (print (list "brake releases" slips "used" (if (and use-hall hall-fit) "hall" "normal")))
-        (print (list "hall ready" (if (and has-hall (get-rpm-hall)) t nil)
-                "would release" h-brake "not braking" h-alarms "in s" h-time))
+        (print (list "brake releases" slips "hills" hills "used" (if (and use-hall hall-fit) "hall" "normal")))
         (print (list "hall closest to release %" (* 100.0 dip-max)))
         (print (list "hall steps" (get-hall-steps)))
 })
@@ -345,7 +350,9 @@
         (if (< v-ref cyc-v) (setq v-ref cyc-v))
 
         (if (not slipping) (regrow dt
-                (if (< (abs slow) 300.0) grip-hold-s (if hill hill-build-s grip-build-s))))
+                (if (< (abs slow) 300.0) grip-hold-s
+                    (if (< grip near-g) near-s
+                        (if hill hill-build-s grip-build-s)))))
 
         (if slipping {
             (var q (/ cyc-v (+ v-ref 1.0)))
@@ -358,8 +365,6 @@
                     (setq slipping nil)
                     (setq grip (* slip-g (if hill hill-share
                         (if (> slip-low (- 1.0 small-slip)) small-share regrip-share))))
-                    (setq hill-st 1)
-                    (setq hill-t (systime))
                     (setq v-ref cyc-v)
                     (setq v-est r)
             })}
@@ -376,11 +381,10 @@
         (if (not braking) (start-braking))
         (var r (get-rpm))
         (check-slip wheel-v r dt) ; The normal reading lags by 60 ms
-        (check-hill)
+        (check-hill (abs r) dt)
         (if (not slipping) (estimate dt))
-        (setq env (+ env (/ dt brake-ramp-s)))
-        (if (> env (- net)) (setq env (- net)))
-        (var lim (* (if (< env grip) env grip) (brake-top)))
+        (setq env (clamp (+ env (/ dt brake-ramp-s)) 0.0 (- net)))
+        (var lim (* (clamp env 0.0 grip) (brake-top)))
         (if slipping
             (setq brake-a 0.0)
             (if (> (abs r) low-erpm)
@@ -433,7 +437,7 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "ebike_v18 running")
+(print "ebike_v19 running")
 (if (or (< (conf-get 'l-current-max) brake-max-a)
         (< (abs (conf-get 'l-current-min)) brake-max-a))
     (print "NOTE: a VESC motor current limit is below brake-max-a"))
