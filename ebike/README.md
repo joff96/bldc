@@ -34,7 +34,16 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
 - Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
 - Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
 
-## scripts/ebike_v19.lisp (latest, not yet ridden). Needs firmware 2 or 3
+## scripts/ebike_v20.lisp (latest, not yet ridden). Needs firmware 2 or 3
+- One change: after a single slip (none in the second before) the brake returns to 90 % of the force that slipped at once. v19 came
+  back at 45-60 % and took about 0.9 s after a small bump on good road. It replaces the quick climb of v19.
+- Simulated bump at 46 km/h: 0.7 m extra to stop (v19 2.1). Slick ground: lock 0-11 % (same range as v19), side grip up to 4 points
+  lower. Slick hill: 0-1.5 m longer. One case on medium grip: 2 m longer, as the wheel slipped once more.
+- Using the hill settings everywhere was tried: time locked on slick ground doubled or tripled, side grip halved. Not used.
+- Ride logs of 26-27 Dec, 316 single slips: in 115 the road took 90 % again within 1.5 s, in 44 the wheel slipped again before that,
+  the rest cannot be judged. Estimate only, as a log cannot show what the wheel would have done.
+
+## scripts/ebike_v19.lisp (ridden 27 Dec, 10 km, good. Fallback for v20). Needs firmware 2 or 3
 - Hill mode rewritten. v18 compared two speeds once after a slip and missed a real 10-13 % descent. v19 measures the pull of the
   hill in motor amps every 0.3 s of braking: current used, minus what the slowing accounts for. Over 40 A = hill, under 20 A = flat
   again. A reading above 80 A must come twice, as a wheel that regrips looks the same.

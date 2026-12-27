@@ -1,4 +1,4 @@
-; ebike_v19.lisp - throttle, coasting, braking to a stop, odometer save
+; ebike_v20.lisp - throttle, coasting, braking to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -60,11 +60,11 @@
 (def small-slip 0.25)    ; this part. Deeper slips come back at regrip-share
 (def grip-min 0.25)      ; Never limit the brake below this share of full
 (def grip-build-s 2.5)   ; Seconds to build from nothing to full again
-; After a slip the brake first climbs quickly to this share of the force that
-; slipped, then carries on at grip-build-s to feel for more grip.
-(def near-share 0.7)
-(def near-s 0.8)         ; Seconds from nothing to full for that first climb
-(def near-gap-s 1.0)     ; Only if the slip before was longer ago, so not on slick ground
+; A single slip is mostly a bump on a road with good grip: come straight back
+; to this share of the force that slipped. Not if there was another slip less
+; than solo-gap-s before, as on gravel. Then regrip-share applies.
+(def solo-share 0.9)
+(def solo-gap-s 1.0)
 ; Steep hills: while braking, the slowing is compared with what the motor
 ; current should give. The missing part is the pull of the hill, in amps.
 (def hill-a 40.0)        ; More than this = hill, less than half = flat again
@@ -126,7 +126,7 @@
 (def cyc-avg 0.0)
 (def cyc-v 0.0)          ; Wheel speed used to spot slip
 (def slip-g 1.0)         ; Brake share in use when the slip began
-(def near-g 0.0)         ; Brake share the quick climb ends at
+(def solo nil)           ; This slip is a single one
 (def slip-low 1.0)       ; Lowest wheel speed in this slip, as a share of the bike
 (def spin 0.0)           ; Smoothed wheel acceleration, ERPM per second
 (def ra-last 0.0)
@@ -284,7 +284,7 @@
 
 (defun start-slip () {
         (setq slip-g (clamp env 0.0 grip))
-        (setq near-g (if (> (secs-since t-slip) near-gap-s) (* near-share slip-g) 0.0))
+        (setq solo (> (secs-since t-slip) solo-gap-s))
         (setq slip-low 1.0)
         (setq grip (* slip-g regrip-share)) ; Kept if the lever is let go mid-slip
         (setq slipping t)
@@ -351,8 +351,7 @@
 
         (if (not slipping) (regrow dt
                 (if (< (abs slow) 300.0) grip-hold-s
-                    (if (< grip near-g) near-s
-                        (if hill hill-build-s grip-build-s)))))
+                    (if hill hill-build-s grip-build-s))))
 
         (if slipping {
             (var q (/ cyc-v (+ v-ref 1.0)))
@@ -363,8 +362,8 @@
                          (> ra (* 0.5 v-ref))
                          (< spin 9000.0))) {
                     (setq slipping nil)
-                    (setq grip (* slip-g (if hill hill-share
-                        (if (> slip-low (- 1.0 small-slip)) small-share regrip-share))))
+                    (setq grip (* slip-g (if solo solo-share (if hill hill-share
+                        (if (> slip-low (- 1.0 small-slip)) small-share regrip-share)))))
                     (setq v-ref cyc-v)
                     (setq v-est r)
             })}
@@ -437,7 +436,7 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "ebike_v19 running")
+(print "ebike_v20 running")
 (if (or (< (conf-get 'l-current-max) brake-max-a)
         (< (abs (conf-get 'l-current-min)) brake-max-a))
     (print "NOTE: a VESC motor current limit is below brake-max-a"))

@@ -1,0 +1,4 @@
+# single bump on good road from 46 km/h: metres to stop, and seconds under 80 A after it
+cd /home/claude/bldc/lispBM/lispBM/repl
+for f in $*; do echo -n "$f: "; for p in "0.1 0.06" "0.1 0.1" "0.05 0.15" "none 0"; do set -- $p; [ $1 = none ] && G='(pset 4 0.8)' || G="(pset 4 (if (and (> tm 1.4) (< tm (+ 1.4 $2))) $1 0.8))"
+bash /tmp/simt/run7.sh b2 /tmp/simt/c/$f.lisp "(def tend 10.0)(def z0 nil)(def dn nil)(def lo 0.0)(pset 6 6.0)(pset 7 2.0)(pset 9 12.0)(pset 10 4.0)(pset 0 12.6)(defun scenario () {(if (> tm 0.5) {(setq bin 1.0) (if (not z0) (setq z0 (pget 2)))}) $G (if (and (> tm 1.4) (> (pget 0) 2.0) (> icmd -80.0)) (setq lo (+ lo loop-s))) (if (and z0 (not dn) (< (pget 0) 0.4)) {(setq dn t) (print (list \"C\" (- (pget 2) z0) slips lo))})})" 2>&1 | grep '^("C"' | head -1 | sed 's/f32//g;s/[()"C]//g' | awk '{printf "%.1fm n%d weak%.2fs | ",$1,$2,$3}'; done; echo; done
