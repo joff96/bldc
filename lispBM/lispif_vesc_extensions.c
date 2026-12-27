@@ -44,6 +44,7 @@
 #include "utils_sys.h"
 #include "hw.h"
 #include "mcpwm_foc.h"
+#include "hall_speed.h"
 #include "imu.h"
 #include "mempools.h"
 #include "app.h"
@@ -2271,6 +2272,7 @@ static lbm_value ext_get_hall_steps(lbm_value *args, lbm_uint argn) {
 	mcpwm_foc_get_hall_steps(width, &scatter, &samples, &skips);
 
 	lbm_value res = ENC_SYM_NIL;
+	res = lbm_cons(lbm_enc_i(HALL_SPEED_VERSION), res);
 	res = lbm_cons(lbm_enc_i(skips), res);
 	res = lbm_cons(lbm_enc_i(samples), res);
 	res = lbm_cons(lbm_enc_float(scatter), res);

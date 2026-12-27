@@ -1719,7 +1719,7 @@ ERPM from the Hall sensor steps, using the learned size of each step instead of 
 (get-hall-steps)
 ```
 
-Returns a list with the six step sizes in electrical degrees, the average scatter in degrees, the number of samples in the least measured step and the number of missed steps since boot.
+Returns a list with the six step sizes in electrical degrees, the average scatter in degrees, the number of samples in the least measured step, the number of missed steps since boot and the version of the speed calculation.
 
 ---
 

@@ -19,13 +19,14 @@ static double edge_err[PP][6]; // [deg]
 static double th;
 static hall_speed_state s;
 static int fails;
+static double load_shift; // [deg] How far one sensor moves with the motor current
 
 static double rnd(void) { return 2.0 * rand() / RAND_MAX - 1.0; }
 
 // Edge at the end of sector i of pole pair p, absolute electrical angle
 static double edge(int p, int i) {
 	double a = table_ang[i], b = i == 5 ? table_ang[0] + 200 : table_ang[i + 1];
-	return p * TURN + (a + b) / 400.0 * TURN + edge_err[p][i] * M_PI / 180.0;
+	return p * TURN + (a + b) / 400.0 * TURN + (edge_err[p][i] + (i % 3 == 1 ? load_shift : 0.0)) * M_PI / 180.0;
 }
 
 static int hall(double ang) {
@@ -135,10 +136,31 @@ int main(void) {
 		if (w < 0) w = 0;
 		if (tick(w) > 1500) n = i;
 	}
-	check("lock-up: time to see a 17% drop, ms (true 6.7)", n / FS * 1000 < 16, n / FS * 1000);
+	check("lock-up: time to see a 17% drop, ms (true 6.7)", n / FS * 1000 < 22, n / FS * 1000);
 	check("  speed 0.3 s after start of lock", fabs(ERPM(s.speed)) < 60, ERPM(s.speed));
 	ride(0.3, 0, 0);
 	check("  speed after standstill", s.speed == 0, ERPM(s.speed));
+
+	// Sizes learned while driving, then one sensor moves when braking hard
+	worst = 0;
+	for (int m = 0;m < 50;m++) {
+		load_shift = 0;
+		setup(6, 4, 300 + m);
+		ride(1, 0, 1800);
+		ride(9, 1800, 2600);
+		for (int i = 0;i < 4 * FS;i++) {
+			double t = i * DT, e = 5300 - 1100 * t;
+			load_shift = -7.0 * (t < 0.3 ? t / 0.3 : 1.0);
+			v = (e - tick(e)) / e * 100;
+			if (t > 0.02 && v > worst) worst = v;
+		}
+	}
+	load_shift = 0;
+	check("50 motors, sensor moves 7 deg in braking: worst dip %", worst < 7, worst);
+	setup(8, 2, 4);
+	ride(1, 0, 1800);
+	ride(8, 1800, 1800);
+	ride(0.7, 0, 0);
 
 	// Rocking over one edge must not look like speed
 	double mx = 0;

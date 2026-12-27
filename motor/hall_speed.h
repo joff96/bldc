@@ -32,6 +32,8 @@
  */
 
 #define HALL_SPEED_HIST			8
+// 2: speed is always measured over at least half an electrical turn
+#define HALL_SPEED_VERSION		2
 
 typedef struct {
 	// Order of the Hall states around the electrical turn

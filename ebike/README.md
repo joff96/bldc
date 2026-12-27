@@ -34,7 +34,17 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
 - Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
 - Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
 
-## scripts/ebike_v13.lisp (latest, not yet ridden)
+## Firmware 2 and scripts/ebike_v14.lisp (latest, not yet ridden)
+- Ride of 27 Dec 10:31 was v11 with use-hall t: it released on normal roads. With use-hall nil the same street gave none.
+- Likely cause: one Hall sensor's switching point moves with motor current. The learned single steps differ by up to 3.4 deg
+  between rides, while half turns stay within 0.6 deg. Firmware 1 used a single step below 3300 ERPM, two above.
+- Firmware 2 always measures at least half an electrical turn, where the move cancels. In simulation 13 false releases
+  became 0. A lock-up shows a few ms later than firmware 1, still sooner than the averaged method at low speed.
+- v14 only uses the Hall speed with firmware 2, whatever use-hall says. (hall-report) shows what it would have done, and
+  its worst dip against the averaged speed while the wheel grips.
+- v14 brings the brake straight back after a false release only when the Hall speed is in control.
+
+## scripts/ebike_v13.lisp (ridden 27 Dec, good)
 - Same braking as v12. Fixes v12, which could stop at the first standstill after a power cycle: loopforeach is loaded by
   the firmware on first use, and that fails once the ESC has been restarted. Run simulator/tests/check_late_loads.py on
   every new script.

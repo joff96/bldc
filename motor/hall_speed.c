@@ -36,6 +36,11 @@
 // Step sizes outside this range are not believable
 #define WIDTH_MIN			DEG(35.0f)
 #define WIDTH_MAX			DEG(85.0f)
+// Always measure at least half an electrical turn. The two edges of one sensor are half a turn
+// apart, so an edge that moves with the motor current or a badly placed sensor cancels out.
+#define SPAN_STEPS			3
+// A single step may be this much longer than expected before it counts as slowing down
+#define LATE_MARGIN			1.3f
 // Average over enough steps to cover this time, as steps are timed in whole control cycles
 #define SPAN_MIN			0.003f
 // A new Hall state must last this many control cycles, so that single bad readings are ignored
@@ -235,7 +240,7 @@ void hall_speed_update(hall_speed_state *s, int hall_val, const uint8_t *hall_ta
 			for (int i = 0;i < s->hist_len && i < 6;i++) {
 				ang += s->width[s->sec_hist[i]];
 				time += s->t_hist[i];
-				if (time >= SPAN_MIN) {
+				if (i >= SPAN_STEPS - 1 && time >= SPAN_MIN) {
 					break;
 				}
 			}
@@ -252,8 +257,24 @@ void hall_speed_update(hall_speed_state *s, int hall_val, const uint8_t *hall_ta
 		if (s->t_now > STOP_TIME) {
 			s->speed = 0.0f;
 			s->hist_len = 0;
-		} else if (fabsf(s->speed) * s->t_now > s->width[s->sector]) {
-			s->speed = (s->speed > 0.0f ? 1.0f : -1.0f) * s->width[s->sector] / s->t_now;
+		} else if (s->speed != 0.0f) {
+			// Half a turn ending with the step that is still running
+			float ang = s->width[s->sector];
+			float time = s->t_now;
+			for (int i = 0;i < s->hist_len && i < SPAN_STEPS - 1;i++) {
+				ang += s->width[s->sec_hist[i]];
+				time += s->t_hist[i];
+			}
+
+			float limit = ang / time;
+			float limit_step = LATE_MARGIN * s->width[s->sector] / s->t_now;
+			if (limit_step < limit) {
+				limit = limit_step;
+			}
+
+			if (fabsf(s->speed) > limit) {
+				s->speed = s->speed > 0.0f ? limit : -limit;
+			}
 		}
 	}
 }
