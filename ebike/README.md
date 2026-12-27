@@ -34,7 +34,12 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
 - Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
 - Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
 
-## scripts/ebike_v16.lisp (latest, use-hall t by default, not yet ridden)
+## scripts/ebike_v17.lisp (latest, not yet ridden)
+- v16 with hall-scatter 10 instead of 3. Loose ground raised the scatter to 4.0, which made v16 fall back to the averaged
+  method without saying so. The report now shows the method really in use at the last brake pull.
+- Still to do: keep hill mode on for the whole brake pull, stop learning Hall steps while the wheel slides.
+
+## scripts/ebike_v16.lisp (ridden 27 Dec, no false releases on normal road, caught a real skid)
 - v15 ride 1 (27 Dec 12:11, firmware 2, use-hall nil): about 16 s of hard braking on the usual street, 0 releases and the
   Hall speed would not have released once. Firmware 1 counted 33 and 32 on similar rides.
 - "worst dip" in v15 (13 %) was a poor test: the release point is 12 % plus 150 ERPM, so 15 % at 30 km/h and 27 % at 6.

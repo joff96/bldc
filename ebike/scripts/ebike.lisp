@@ -1,4 +1,4 @@
-; ebike_v15.lisp - throttle, coasting, braking to a stop, odometer save
+; ebike_v17.lisp - throttle, coasting, braking to a stop, odometer save
 ; Target: VESC firmware 7.00, FOC, Hall sensors, ADC app running,
 ;         throttle on ADC1, brake on ADC2.
 ;
@@ -46,12 +46,12 @@
 ; slip-max-s at most. It returns at a share of the force that slipped, then
 ; builds back to full by itself. It never waits for the lever.
 (def abs-on t)           ; nil turns slip release off, for comparing
-; Corrected Hall speed, needs the ebike firmware. Leave nil for the first
-; rides: the brake then works like v8, and each stop prints a check.
-(def use-hall nil)
+; t = spot slip with the corrected Hall speed (needs ebike firmware 2),
+; nil = with the averaged speed, like v8 to v15.
+(def use-hall t)
 (def hall-share 0.12)    ; Like slip-share and slip-erpm, for the corrected speed
 (def hall-erpm 150.0)
-(def hall-scatter 3.0)   ; Degrees. Magnets less even than this: stay with v8
+(def hall-scatter 10.0)   ; Degrees. Magnets less even than this: stay with v8
 (def slip-max-s 0.3)     ; Longest cut for one slip
 (def slip-share 0.15)    ; Wheel this much slower than the bike = sliding
 (def slip-erpm 250.0)    ; Plus this margin. Raise both if it cuts on dry road
@@ -101,7 +101,7 @@
 (def has-hall (and (eq (first (trap (get-rpm-hall))) 'exit-ok)
         (> (length (get-hall-steps)) 9)))
 (def hall-t (systime))
-(def dip 0.0)            ; Largest dip under the averaged speed, this 0.5 s
+(def dip 0.0)            ; Closest to a release in this 0.5 s, 1 = releases
 (def dip-max 0.0)        ; Same for all braking without a slip
 (def dip-t (systime))
 (def hall-fit nil)       ; Steps learned and even enough, checked at each brake pull
@@ -298,6 +298,11 @@
 (defun hall-check (v dt) {
         (setq h-ref (- h-ref (* max-decel dt)))
         (if (< h-ref v) (setq h-ref v))
+        ; How close it comes to a release while the wheel grips
+        (if (and braking (> h-ref 700.0)) {
+                (var d (/ (- h-ref v) (+ (* hall-share h-ref) hall-erpm)))
+                (if (> d dip) (setq dip d))
+        })
         (var low (and (> h-ref 700.0)
                 (< v (- (* (- 1.0 hall-share) h-ref) hall-erpm))))
         (if (and low (not h-low) (> (secs-since hall-t) 0.4)) { ; One skid counts once
@@ -305,11 +310,6 @@
                 (if braking
                     (setq h-brake (+ h-brake 1))
                     (setq h-alarms (+ h-alarms 1)))
-        })
-        ; How far it falls below the averaged speed while the wheel grips
-        (if (and braking (> cyc-avg 1000.0)) {
-                (var d (/ (- cyc-avg v) cyc-avg))
-                (if (> d dip) (setq dip d))
         })
         (if (> (secs-since dip-t) 0.5) {
                 (if (and (> (secs-since t-slip) 1.0) (> dip dip-max)) (setq dip-max dip))
@@ -324,10 +324,10 @@
 ; Totals since power-on, printed at each stop
 (defun hall-report () {
         (setq h-shown h-time)
-        (print (list "brake releases" slips "used" (if use-hall "hall" "normal")))
+        (print (list "brake releases" slips "used" (if (and use-hall hall-fit) "hall" "normal")))
         (print (list "hall ready" (if (and has-hall (get-rpm-hall)) t nil)
                 "would release" h-brake "not braking" h-alarms "in s" h-time))
-        (print (list "hall worst dip %" (* 100.0 dip-max)))
+        (print (list "hall closest to release %" (* 100.0 dip-max)))
         (print (list "hall steps" (get-hall-steps)))
 })
 
@@ -425,7 +425,7 @@
 ; ---------------- Main loop ----------------
 
 (sleep 1.0) ; Let the ADC app start
-(print "ebike_v15 running")
+(print "ebike_v17 running")
 (if (or (< (conf-get 'l-current-max) brake-max-a)
         (< (abs (conf-get 'l-current-min)) brake-max-a))
     (print "NOTE: a VESC motor current limit is below brake-max-a"))
