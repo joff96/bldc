@@ -10,6 +10,7 @@ static double P_v=0,P_w=0,P_x=0,P_i=0,P_m=110,P_th=0,P_slope=0,P_mu=0.8,P_mw=2.5
 static const int tabv[6]={27,57,91,126,163,197};
 static float nrm(float a){while(a>M_PI)a-=2*M_PI;while(a<-M_PI)a+=2*M_PI;return a;}
 /* one sensor's edges move by LS degrees at 90 A */
+static double P_drag=0;/* magnetic drag of the wheel, in motor amps */
 static double LS=0,LSn=0;static double es(int k){return k%3==1?LSn*200/360:0;}
 static int sect(double th){double a=fmod(th,2*M_PI);if(a<0)a+=2*M_PI;double u=a/(2*M_PI)*200;for(int k=0;k<6;k++){double lo=(tabv[k]+tabv[(k+5)%6]-(k==0?200:0))/2.0+es((k+5)%6),hi=(tabv[k]+tabv[(k+1)%6]+(k==5?200:0))/2.0+es(k);if((u>=lo&&u<hi)||(u-200>=lo&&u-200<hi)||(u+200>=lo&&u+200<hi))return k;}return 0;}
 static lbm_value ext_plant(lbm_value*a,lbm_uint n){(void)n;double iset=lbm_dec_as_double(a[0]),T=lbm_dec_as_double(a[1]);double dt=1.0/15000,k=2.0/0.68733;
@@ -22,7 +23,7 @@ static lbm_value ext_plant(lbm_value*a,lbm_uint n){(void)n;double iset=lbm_dec_a
   {float df=nrm(aobs-plast);plast=aobs;if(df>1.0472f)df=1.0472f;if(df<-1.0472f)df=-1.0472f;vfast+=0.01f*(df/(float)dt-vfast);}
   float e=nrm(aobs-plp);plp=nrm(plp+(pls+2000*e)*dt);pls+=30000*e*dt;
   P_i+=(iset-P_i)*dt*1000;double it=P_i*cos(nrm(ahr-P_th));
-  double F=0.885*it/0.3437;double N=0.55*P_m*9.81;double s=P_v-P_w;double ref=0.06*fmax(fabs(P_v),0.8);double sl=s/ref;double mu=P_mu*(fabs(sl)<1?sl:(sl>0?1:-1)*fmax(0.75,1-0.03*(fabs(sl)-1)));double Fx=mu*N;
+  double F=0.885*(it-(P_w>0.05?P_drag:P_w<-0.05?-P_drag:0))/0.3437;double N=0.55*P_m*9.81;double s=P_v-P_w;double ref=0.06*fmax(fabs(P_v),0.8);double sl=s/ref;double mu=P_mu*(fabs(sl)<1?sl:(sl>0?1:-1)*fmax(0.75,1-0.03*(fabs(sl)-1)));double Fx=mu*N;
   P_w+=(F+Fx)/P_mw*dt; double ac=-Fx/P_m+P_slope;double fr=0.06*dt;double nv=P_v+ac*dt;if(P_m>5){if(fabs(nv)<fr)nv=0;else nv-=nv>0?fr:-fr;}P_v=nv;P_x+=P_v*dt;
   P_fl+=(Fx-P_fl)*dt*60; double hf=Fx-P_fl; if(fabs(P_v)<0.7&&fabs(P_v)>0.02){P_fsq+=hf*hf;P_fn++;}}
  return lbm_enc_float(pls*9.5493f);}
@@ -32,4 +33,4 @@ static double hall_err(double th){double me=th/23.0;return th+(HA*(sin(th+0.7)+0
 static void prelearn(double x){double th=0.3;hall_speed_reset(&HS);hs_init=1;for(int i=0;i<x*15000;i++){th+=1775/60.0*2*M_PI/15000;hall_speed_update(&HS,sect(hall_err(th)),hs_tab,1.0f/15000,true);}HS.sector=-1;HS.hist_len=0;HS.dir=0;}
 static lbm_value ext_rpm_hall(lbm_value*a,lbm_uint n){(void)a;(void)n;return HS.ready?lbm_enc_float(HS.speed*9.5493f):ENC_SYM_NIL;}
 static lbm_value ext_hall_steps(lbm_value*a,lbm_uint n){(void)a;(void)n;lbm_value r=ENC_SYM_NIL;r=lbm_cons(lbm_enc_i(HALL_SPEED_VERSION),r);r=lbm_cons(lbm_enc_i(HS.skips),r);r=lbm_cons(lbm_enc_i(HS.learned[0]),r);r=lbm_cons(lbm_enc_float(HS.scatter*57.2958f),r);for(int i=5;i>=0;i--)r=lbm_cons(lbm_enc_float(HS.width[i]*57.2958f),r);return r;}
-static lbm_value ext_pset(lbm_value*a,lbm_uint n){(void)n;int w=lbm_dec_as_i32(a[0]);double x=lbm_dec_as_double(a[1]);if(w==0)P_v=P_w=x;if(w==1)P_m=x;if(w==2)P_slope=x;if(w==3)interp=x;if(w==4)P_mu=x;if(w==5)P_w=x;if(w==6)HA=x;if(w==7)HB=x;if(w==10)LS=x;if(w==9)prelearn(x);return ENC_SYM_TRUE;}
+static lbm_value ext_pset(lbm_value*a,lbm_uint n){(void)n;int w=lbm_dec_as_i32(a[0]);double x=lbm_dec_as_double(a[1]);if(w==0)P_v=P_w=x;if(w==1)P_m=x;if(w==2)P_slope=x;if(w==3)interp=x;if(w==4)P_mu=x;if(w==5)P_w=x;if(w==6)HA=x;if(w==7)HB=x;if(w==10)LS=x;if(w==9)prelearn(x);if(w==11)P_mw=x;if(w==12)P_drag=x;return ENC_SYM_TRUE;}

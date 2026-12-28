@@ -34,7 +34,40 @@ Ride feedback on v8 not recorded yet. v7 has been ridden in the wet and is the f
 - Falls back to v8 by itself until the steps are learned, or if scatter is over 3 degrees.
 - Simulated with use-hall t: near-lock time drops, stopping distance is about the same.
 
-## scripts/ebike_v20.lisp (latest, not yet ridden). Needs firmware 2 or 3
+## scripts/ebike_v21.lisp (v21.1, ridden 28 Dec, current) and ui/ebike_ui.qml. Needs firmware 2 or 3 for the Hall slip sensor
+- ABS off is now a real lock. Before, the current faded below 4.5 km/h, so a locked wheel was dragged round again. Now, when the
+  wheel all but stops while the bike rolls on, its position is held: more current the further it is dragged, up to 90 A. Brake
+  builds in 0.2 s instead of 0.4. Simulated on slick ground: wheel under half of bike speed 81-86 % of the stop (v20 15-30 %).
+  90 A is the limit: on good dry road the motor cannot lock the wheel at all. Always on again after a power cycle.
+- Wheel in the air: the coasting current made it run up to top speed. A hill speeds the bike up just the same, so speed alone does not
+  tell. While the speed is not falling, the current is cut for 0.6 s, up to three times. Only a light, free wheel then loses speed.
+  Simulated: found after 4 s at under 10 km/h, never on hills. Ride logs: 2 of 599 stretches of coasting would have been taken for
+  air. That costs the coasting current until the next throttle or brake, nothing else. No log of a real lifted wheel yet.
+- Slip: the bike speed may rise at most 10000 ERPM/s, and from 8.5 to 15 km/h a slip above 60 % wheel speed must last 15 ms. For the
+  single release at 11 km/h of 28 Dec, cause not known.
+- v21.0 waited 15 ms at every speed below 15 km/h. On the bike the wheel skidded and turned backwards at 5 km/h (894 ERPM) when it was
+  unloaded at a steep to flat edge. Simulated the same: 5.7 km/h backwards, v20 and v21.1 2.6. Test: simulator/tests/edge.sh.
+- Brake at half force first for a single slip was simulated and dropped: better after one bump, worse after another.
+- Backup speed is a plain filter (was the average of the last 64 readings). Hall diagnostics of v14-v20 are gone. Both to save memory.
+- Words the script file does not contain give a read_error in the REPL after a power cycle, until the next upload. The words the app
+  page needs are therefore listed in the script. Seen on the bike 28 Dec. The page also waits for "> t" and repeats lost commands.
+- Runs on standard 7.00 too, with the backup speed (simulator/tests/stock_firmware.sh). The first copy sent on 28 Dec did not: it stopped
+  at the first report. The page shows which firmware was found.
+- Settings saved from the app page: custom EEPROM 40 = 21 (marker), 41-51 = values. A later script must use another marker if the
+  order changes. The page has all commands for finding faults under Debug.
+- Do not move code to flash (@const-start): each REPL command stores the flash position, so the next start writes a second copy.
+- Gravel patch 28 Dec, from about 28-31 km/h: ABS on 15-18 m, off (v20) 13-14 m. Front brake use not known.
+- Ridden 28 Dec, loose gravel, scaled to 34 km/h: Normal 21-23 m (4 stops), Aggressive 16-22 m (4), faster still 18-21 m (3, not added),
+  ABS off 13-17 m (2). Aggressive is preferred in the dry. Wet not tested, start on Normal.
+- The single release at 11 km/h was most likely a pothole at that spot. The lifted wheel sensor worked on the bike.
+- Partial release (brake to 20-40 % instead of 0) was simulated: up to 2 m shorter on gravel, but the wheel locked 59-72 % of the time on slick
+  ground (19 % with a full release). Not used.
+- ABS off on grass: 90 A for 85 % of the stop, wheel still rolling most of it. The motor is out of torque there. 105-120 A would lock it
+  more but not stop sooner in simulation. Kept at 90 A.
+- Dragging the braked bike jitters: at standstill the position is only known in 15.65 mm steps. Normal stops are smooth. Left alone.
+- Memory on the bike: 2368 of 2750 cells in use after clean-up. Trim before adding anything.
+
+## scripts/ebike_v20.lisp (ridden 28 Dec, fallback for v21). Needs firmware 2 or 3
 - One change: after a single slip (none in the second before) the brake returns to 90 % of the force that slipped at once. v19 came
   back at 45-60 % and took about 0.9 s after a small bump on good road. It replaces the quick climb of v19.
 - Simulated bump at 46 km/h: 0.7 m extra to stop (v19 2.1). Slick ground: lock 0-11 % (same range as v19), side grip up to 4 points
